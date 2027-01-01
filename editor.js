@@ -710,7 +710,7 @@ async function preparaPiso(e) {
 }
 // Desenha um andar inteiro, visto do quarto de volta q, sem mexer no que está aberto no editor
 function* pisoDoJogo() {
-  const g = new T.Group(), w = yield* criaSalas(true), usados = []; yield;
+  const g = new T.Group(), teto = new T.Group(), w = yield* criaSalas(true), usados = []; yield;
   const vistos = [], muros = new Map(), donos = new Map(), muro = k => { if (!muros.has(k)) muros.set(k, new T.Group()); return muros.get(k); }; Object.assign(g.userData, { vistos, donos }); const lista = listaParedes(w);
   for (const c of w.children) { yield; for (const x of [...c.children]) if (x.muro) {
     x.position.add(c.position); muro(`m:${c.userData.sala}:${x.muro.giro}`).add(x);
@@ -721,16 +721,22 @@ function* pisoDoJogo() {
   g.add(w);
   for (const o of estado.objetos) {
     const b = base(o), apoio = MODULOS[b.modulo].apoio;
-    if (apoio === 'teto') continue;
-    vistos.push(o.id);
+    if (apoio === 'teto' && !/^(plafon|pendente|lustre)/.test(MODULOS[b.modulo].papel?.[0] || b.modulo)) continue;
+    if (apoio !== 'teto') vistos.push(o.id);
     const k = muroDe(b);
     if (k) donos.set(o.id, 'm:' + k);
     if (/^porta/.test(o.modulo)) continue;
     const x = pega(o), m = mundo(o); usados.push(x);
     x.position.set(m.x / 100, m.z / 100, m.y / 100); x.rotation.y = m.giro * Math.PI / 180;
-    (k ? muro((apoio === 'abertura' ? 'm:' : 'd:') + k) : g).add(x); yield;
+    (apoio === 'teto' ? teto : k ? muro((apoio === 'abertura' ? 'm:' : 'd:') + k) : g).add(x); yield;
   }
   const r = compacta(g, true), partes = new Map();
+  // A câmera isométrica olha de cima do teto. Em terceira pessoa a
+  // luminária fica visível, sem projetar a própria sombra sobre a sala.
+  if (teto.children.length) {
+    const t = r.userData.teto = compacta(teto, true);
+    t.traverse(o => { o.castShadow = false; }); t.visible = false; r.add(t); yield;
+  }
   for (const [k, m] of muros) { yield; const f = compacta(m, true); f.name = f.userData.muro = k; r.add(f); partes.set(k, f); }
   usados.forEach(larga);
   const M = r.userData.muros = new Muros(lista.map(w => {

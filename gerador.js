@@ -214,5 +214,73 @@ export function gera({ nome, H = 260, tema, salas, externos = [], rnd = null, fa
     if (s.falhas.length) rel.push(`${s.r.nome}: faltou ${s.falhas.join(', ')}`);
     for (const [q, dentro] of s.obj) { const id = 'c' + ++n; objetos.push({ id, sala: s.r.id, ...q }); for (const [m, x, y, g = 0, v = 0, op] of dentro) objetos.push({ id: 'c' + ++n, sobre: id, nivel: v, ...objeto(m, x, y, g, op) }); }
   }
-  return { rel, casa: { versao: 3, estilo: 'atlas', nome, comodo: { largura: L, profundidade: P, altura: H, piso: 'carvalho', parede: 'claro' }, salas: salas.map(r => ({ id: r.id, nome: r.nome, x: r.x, y: r.y, largura: r.w, profundidade: r.d, piso: r.piso, parede: r.parede })), objetos } };
+  const casa = { versao: 3, estilo: 'atlas', nome, comodo: { largura: L, profundidade: P, altura: H, piso: 'carvalho', parede: 'claro' }, salas: salas.map(r => ({ id: r.id, nome: r.nome, x: r.x, y: r.y, largura: r.w, profundidade: r.d, piso: r.piso, parede: r.parede })), objetos };
+  completaIluminacao(casa);
+  return { rel, casa };
+}
+
+// Etapa final, sem sorteios. Também atende os andares preparados antes da
+// instalação elétrica. Não altera os ids nem a ordem dos móveis já colocados.
+export function completaIluminacao({ salas, objetos, comodo }) {
+  const tecla = 'modelo-il-interruptor', quadro = 'modelo-il-quadro-de-luz', abajur = 'modelo-il-abajur-de-linho';
+  if (!MODULOS[tecla] || !MODULOS[quadro] || !MODULOS[abajur]) return;
+  const H = comodo.altura, por = new Map(salas.map(r => [r.id, new Sala({ ...r, w: r.largura, d: r.profundidade }, H)]));
+  const filhos = new Map(), quadros = new Set(), ids = new Set();
+  for (const o of objetos) {
+    ids.add(o.id);
+    if (o.sobre) { if (!filhos.has(o.sobre)) filhos.set(o.sobre, []); filhos.get(o.sobre).push(o); }
+  }
+  for (const o of objetos) {
+    const s = por.get(o.sala);
+    if (!s || !MODULOS[o.modulo]) continue;
+    s.obj.push([o]); s.cx.push(...caixas(o, H));
+    for (const f of filhos.get(o.id) || []) {
+      const z = niveis(o)[f.nivel || 0]?.[4];
+      if (z == null) continue;
+      const [dx, dy] = roda(f.x, f.y, o.giro);
+      s.cx.push(...caixas({ ...f, x: o.x + dx, y: o.y + dy, giro: o.giro + f.giro, elevacao: z }, H));
+    }
+    if (o.modulo === quadro) quadros.add(s.r.ap);
+    if (MODULOS[o.modulo].apoio !== 'abertura' || o.elevacao > 50) continue;
+    // A porta pode pertencer à sala vizinha. Reserve o vão dos dois lados.
+    const g = o.giro, a = g % 180 ? o.y : o.x, l = medidasDe(o).largura;
+    s.portas.push([g, a, l]);
+    const [dx, dy] = roda(0, -prof(o.modulo) / 2 - 13, g);
+    const x = s.r.x + o.x + dx, y = s.r.y + o.y + dy;
+    for (const v of por.values()) if (v !== s && x >= v.r.x && x <= v.r.x + v.W && y >= v.r.y && y <= v.r.y + v.D) {
+      const b = g % 180 ? y - v.r.y : x - v.r.x, giro = (g + 180) % 360;
+      v.abre(giro, b, l, 0, 214, false); v.portas.pop(); v.portas.push([giro, b, l]); break;
+    }
+  }
+  let n = 0;
+  const inclui = o => { let id; do { id = 'luz' + ++n; } while (ids.has(id)); objetos.push({ id, ...o }); };
+  for (const s of por.values()) {
+    const antes = s.obj.length, tem = m => s.obj.some(([o]) => eh(o, m));
+    const instala = m => {
+      const naParede = (g, a) => {
+        const [x, y] = g === 0 ? [a, 0] : g === 180 ? [a, s.D] : g === 90 ? [0, a] : [s.W, a];
+        return s.tenta(x, y, g, [[m]]);
+      };
+      for (const [g, a, l] of s.portas) for (const lado of [1, -1]) if (naParede(g, a + lado * (l / 2 + lar(m) / 2 + 9))) return true;
+      for (const g of [0, 90, 180, 270]) for (let a = lar(m) / 2 + 8; a < (g % 180 ? s.D : s.W); a += 12) if (naParede(g, a)) return true;
+      return false;
+    };
+    if (!tem(tecla)) instala(tecla);
+    if (!quadros.has(s.r.ap) && instala(quadro)) quadros.add(s.r.ap);
+    if (!['plafon', 'lustre', 'pendente', 'pendente-trio'].some(tem)) {
+      for (const [u, v] of [[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75]]) {
+        if (s.tenta(s.W * u, s.D * v, 0, [['plafon', 0, 0]])) break;
+      }
+    }
+    for (const [o] of s.obj.slice(antes)) inclui({ ...o, sala: s.r.id });
+    for (const [o] of s.obj) {
+      if (!eh(o, 'criado-mudo', 'mesa-lateral') || filhos.has(o.id)) continue;
+      const a = niveis(o)[0];
+      if (!a || a[1] - a[0] < 28 || a[3] - a[2] < 28) continue;
+      const x = (a[0] + a[1]) / 2, y = (a[2] + a[3]) / 2, [dx, dy] = roda(x, y, o.giro);
+      const b = caixas(objeto(abajur, o.x + dx, o.y + dy, o.giro), H)[0]; b[2] += a[4]; b[3] += a[4];
+      if (s.cx.some(c => bate(b, c))) continue;
+      inclui({ ...objeto(abajur, x, y, 0), sobre: o.id, nivel: 0 }); break;
+    }
+  }
 }

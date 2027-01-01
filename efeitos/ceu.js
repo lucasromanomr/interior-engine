@@ -45,7 +45,9 @@ const VERTICE_PARS = `#ifdef USE_FOG
 	uniform float fogFar;
 	varying float vFogDepth;
 	varying vec3 vCeuP;
-	uniform sampler2D uNuvemMapa;
+	uniform sampler2D uNuvemMapa, ceuPiso;
+	uniform vec4 ceuPisoUV;
+	uniform vec2 ceuEntrada;
 	uniform vec4 ceuNevoa;
 	uniform vec4 ceuNuvem;
 	uniform vec3 ceuLuz;
@@ -96,7 +98,14 @@ function remenda() {
   C.lights_fragment_begin = a.replace(lamp, lamp + `
 		#if defined( USE_FOG ) && defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 1 && UNROLLED_LOOP_INDEX == 0
 			if ( receiveShadow ) directLight.color *= ceuSombraLampada();
-		#endif`) + laco + b.slice(f);
+		#endif`) + laco + b.slice(f) + `
+	#if defined( USE_FOG ) && defined( RE_IndirectDiffuse )
+		if ( ceuPisoUV.z > 0. ) {
+			vec2 luz = texture2D( ceuPiso, ( vCeuP.xz - ceuPisoUV.xy ) * ceuPisoUV.z ).rg;
+			irradiance += luz.r * ceuEntrada.x * vec3( .82, .91, 1. )
+				+ luz.g * ceuEntrada.y * vec3( 1., .72, .42 );
+		}
+	#endif`;
 }
 
 /* ---------- Céu ---------- */
@@ -172,6 +181,7 @@ export function cria(F) {
   const { S, u } = F, v = () => ({ value: new T.Vector3() }), v4 = (...a) => ({ value: new T.Vector4(...a) }), k = () => ({ value: new T.Color() });
   remenda();
   Object.assign(u, {
+    ceuPiso: { value: null }, ceuPisoUV: v4(), ceuEntrada: { value: new T.Vector2() },
     uNuvemMapa: { value: mapaRuido() }, ceuNevoa: v4(.001, .05, .5, 420), ceuNuvem: v4(0, 0, .45, .5), ceuLuz: v(), ceuNevoaCor: k(), ceuNevoaSol: k(),
     ceuAstro: v(), ceuLua: v(), ceuZen: k(), ceuHor: k(), ceuBrilho: k(), ceuChao: k(), ceuCinza: { value: 0 }, ceuNuvemLuz: k(), ceuNuvemSombra: k(), ceuRumo: { value: new T.Vector2() }, ceuAspecto: { value: 1.7 }
   });
@@ -215,8 +225,14 @@ void main() { vN = uv; vD = vec3( ( uv.x + projectionMatrix[2][0] ) / projection
     u.ceuNevoaCor.value.copy(nev); u.ceuNevoaSol.value.copy(bri).multiplyScalar(fBri * .4 * nub); u.ceuChao.value.copy(nev).lerp(chao, .5).multiplyScalar(.8);
     NUV.copy(P).multiplyScalar(ehSol ? .42 + .4 * lim(forca) : .12).add(cinza.copy(hor).multiplyScalar(.42)); u.ceuNuvemLuz.value.copy(acinza(NUV, .7)); u.ceuNuvemSombra.value.copy(zen).lerp(hor, .55).multiplyScalar(.85 - chuva * .3); fog.color.copy(nev); cena.background?.isColor && cena.background.copy(hor);
 
+    const piso = D && J?.iluminacao;
+    u.ceuPiso.value = piso?.textura || null;
+    if (piso) {
+      u.ceuPisoUV.value.copy(piso.uv);
+      u.ceuEntrada.value.set(1.35 * (1 - noite) * (1 - .55 * chuva), .9 + .85 * noite);
+    } else u.ceuPisoUV.value.set(0, 0, 0, 0);
     // Luzes: por dentro, mais luz do céu e astro mais alto, para o cômodo não ficar na sombra das paredes
-    ceu.color.copy(acinza(amb, .5)); ceu.groundColor.copy(chao); ceu.intensity = (fCeu + chuva * .35) * (D ? 1.4 + noite * .7 : 1); if (D) ceu.color.lerp(cinza.set('#ffe2bd'), noite * .55); sol.color.copy(P); sol.intensity = forca * nub * (D ? .8 : 1);
+    ceu.color.copy(acinza(amb, .5)); ceu.groundColor.copy(chao); ceu.intensity = (fCeu + chuva * .35) * (piso ? 1.1 - noite * .22 : D ? 1.4 + noite * .7 : 1); if (D && !piso) ceu.color.lerp(cinza.set('#ffe2bd'), noite * .55); sol.color.copy(P); sol.intensity = forca * nub * (piso ? .54 : D ? .8 : 1);
     if (D) { const a = Math.asin(lim(dir.y, -1, 1)) / G; if (a < 44) para(44, Math.atan2(dir.x, dir.z) / G, dir); } else if (dir.y < .1) { dir.y = .1; dir.normalize(); }
     contorno.color.copy(zen).lerp(hor, .5).multiplyScalar(1.4); contorno.intensity = D ? .15 : .38 + .3 * (1 - noite) * suave(35, 10, alt); contorno.position.set(-dir.x, .45, -dir.z).multiplyScalar(100);
     cena.environmentIntensity = (D ? .45 : .5) + noite * .25;
@@ -240,11 +256,10 @@ void main() { vN = uv; vD = vec3( ( uv.x + projectionMatrix[2][0] ) / projection
     // cômodos não invalida a sombra estática. Luz e paredes ainda a invalidam.
     const cabe = J && orto && D?.k && R <= 24;
     if (cabe) foco.copy(longe.foco);
-    // No celular o mapa de 2048 já cobre o andar com a densidade do antigo
-    // mapa próximo (48 m). Não desenhe o personagem e os móveis duas vezes.
-    const unico = F.movel && cabe;
+    // Quando o principal já cobre o andar com maior densidade, uma
+    // segunda projeção só repetiria o trabalho de desenhar os móveis.
     proximo.r = J ? 24 : lim(Math.ceil(meio / 8) * 8, 16, 64); proximo.foco.copy(foco); proximo.dir.copy(dir); const usa = J || D || meio < 85;
-    sombras.pede({ longe, perto: usa && !unico ? proximo : null, chave: `${!!J}|${D ? D.id + D.k : ''}|${!!S.bairro}` });
+    sombras.pede({ longe, perto: usa && !cabe ? proximo : null, chave: `${!!J}|${D ? D.id + D.k : ''}|${!!S.bairro}` });
   }
   return {
     passo, sombras, refez() { R0 = 0; },

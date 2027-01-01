@@ -1208,5 +1208,8 @@
   {"id":"el-purificador-ar","arquivo":"quarto/el-purificador-ar.glb","nome":"Purificador de ar cilíndrico com filtro","ambiente":"Quarto","apoio":"piso","medidas_cm":[27,27,57],"giro":0,"estilo":"Escandinavo","papel":["climatizacao"]},
   {"id":"el-umidificador","arquivo":"infantil/el-umidificador.glb","nome":"Umidificador de ar em forma de gota","ambiente":"Infantil","apoio":"superficie","medidas_cm":[22,22,32],"giro":0,"estilo":"Orgânico","papel":["umidificador"]},
   {"id":"el-aquecedor-oleo","arquivo":"quarto/el-aquecedor-oleo.glb","nome":"Aquecedor a óleo de nove aletas","ambiente":"Quarto","apoio":"piso","medidas_cm":[42,26,63],"giro":0,"estilo":"Clássico","papel":["climatizacao"]},
-  {"id":"el-climatizador","arquivo":"sala-de-estar/el-climatizador.glb","nome":"Climatizador evaporativo com reservatório","ambiente":"Sala de estar","apoio":"piso","medidas_cm":[35,30,69],"giro":0,"estilo":"Praiano","papel":["climatizacao"]}
+  {"id":"el-climatizador","arquivo":"sala-de-estar/el-climatizador.glb","nome":"Climatizador evaporativo com reservatório","ambiente":"Sala de estar","apoio":"piso","medidas_cm":[35,30,69],"giro":0,"estilo":"Praiano","papel":["climatizacao"]},
+  {"id":"il-abajur-de-linho","arquivo":"iluminacao/il-abajur-de-linho.glb","nome":"Abajur de linho e cerâmica","ambiente":"Iluminação","apoio":"superficie","medidas_cm":[26,26,38],"giro":0,"estilo":"Contemporâneo"},
+  {"id":"il-interruptor","arquivo":"iluminacao/il-interruptor.glb","nome":"Interruptor de luz","ambiente":"Iluminação","apoio":"parede","medidas_cm":[8,2.2,12],"giro":0,"altura_do_chao_cm":106},
+  {"id":"il-quadro-de-luz","arquivo":"iluminacao/il-quadro-de-luz.glb","nome":"Quadro de luz","ambiente":"Iluminação","apoio":"parede","medidas_cm":[34,5.7,30],"giro":0,"altura_do_chao_cm":134}
 ]

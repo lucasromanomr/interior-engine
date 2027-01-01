@@ -6,6 +6,8 @@ import { MODULOS, criarModulo } from './modulos.js';
 
 export const tipoDe = o => MODULOS[o.modulo].papel?.[0] || o.modulo;
 const REGRAS = [
+  ['interruptor', /^modelo-il-interruptor$/], ['quadroLuz', /^modelo-il-quadro-de-luz$/],
+  ['luz', /^modelo-il-abajur-de-linho$/],
   ['elevador', /^elevador$/], ['escada', /^escada-predio$/],
   ['nada', /^(tapete|passagem|porta|janela|cortina|painel|biombo|box-|prateleira-banho)/],
   ['deita', /^(cama|beliche|chaise|espreguicadeira|leito-externo|rede$|poltrona-cinema)/], ['berco', /^(berco|trocador)/],
@@ -105,6 +107,8 @@ const usa = (pose, seg, item, efeito, ruidoF, dizer) => async (j, a) => { j.pose
 const toque = (abre, fecha) => async (j, a) => { j.pose('alcanca'); await j.espera(.35); const v = j.alterna(a); (v ? abre : fecha)?.(); await j.espera(.25); };
 const clique = () => { nota(1400, 0, .04, .08, 'square'); }, porta = () => { chiado(.16, 320, .16); }, FRASES = { olha: ['Bonito.', 'Combina com a sala.', 'Boa escolha.', 'Gostei disso.'] };
 export const ACOES = {
+  interruptor: { rot: v => v ? 'Apagar luz do cômodo' : 'Acender luz do cômodo' },
+  quadroLuz: { rot: () => 'Ajustar iluminação' },
   luz: { rot: v => v ? 'Apagar' : 'Acender', liga: 'luz', faz: toque(clique, clique) }, tv: { rot: v => v ? 'Desligar' : 'Ligar', liga: 'tv', faz: toque(clique, clique) },
   geladeira: { rot: v => v ? 'Fechar' : 'Abrir e pegar um lanche', liga: 'geladeira', faz: async (j, a) => { const v = !a.ligado; await toque(porta, porta)(j, a); if (!v) return; await j.espera(.5); j.segura('maca'); j.pose('bebe'); j.diz('Uma maçã, bem gelada.'); for (let i = 0; i < 3; i++) { await j.espera(.7); chiado(.07, 2400, .12); } j.segura(null); if (a.ligado) { j.pose('alcanca'); await j.espera(.3); j.alterna(a); porta(); await j.espera(.3); } } },
   abre: { rot: v => v ? 'Fechar' : 'Abrir', liga: 'abre', faz: toque(porta, porta) }, roupa: { rot: () => 'Trocar de roupa', liga: 'roupa', faz: async (j, a) => { if (!a.ligado) { await toque(porta)(j, a); await j.espera(.4); } const f = j.efeito({ ...a, eu: true }, 'estrelas'); j.aoSair(f); j.pose('aceno'); await j.espera(.45); const n = j.troca(); nota(784, 0, .2); nota(1175, .1, .3); j.diz('Roupa nova: ' + n + '.'); await j.espera(.9); if (a.ligado) { j.alterna(a); porta(); } } },

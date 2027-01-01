@@ -2,6 +2,7 @@
 import * as T from 'three';
 import { GLTFExporter } from './vendor/GLTFExporter.js';
 import { QUARTEIRAO } from './quarteirao-dados.js';
+import { completaIluminacao } from './gerador.js';
 import { geraPiso } from './plantas-torre.js';
 import { MODULOS, compacta, modoParede, aoMudarParede, menuParedes, fachadaNaFrente } from './modulos.js';
 import { MODELOS } from './bairro-modelos.js';
@@ -367,7 +368,10 @@ const prontos = new Map(), conjunto = () => Object.values(MODULOS).filter(m => m
 async function dadosPiso(id, k) {
   const T = achaB(id); if (T.modelo) { const e = await dadosPiso(T.modelo, k ? 1 + (k - 1 + T.salto) % (achaB(T.modelo).andares - 1) : 0); return { ...e, nome: T.nome, predio: { tipos: [{ nome: T.nome, terreo: !k }], pilha: [0], andar: 0 } }; }
   if (!prontos.has(id)) prontos.set(id, fetch(`./andares/${id}.json`).then(r => r.ok ? r.json() : null).catch(() => null));
-  const p = await prontos.get(id), e = p && p.codigo === S.e.codigo && p.conjunto === conjunto() && p.pisos[k]; return e ? { versao: 3, estilo: 'atlas', nome: achaB(id).nome, comodo: { ...COMODO }, predio: { tipos: [{ nome: achaB(id).nome, terreo: !k }], pilha: [0], andar: 0 }, ...e } : planta(id, k, S.e.codigo).estado;
+  const p = await prontos.get(id), e = p && p.codigo === S.e.codigo && p.conjunto === conjunto() && p.pisos[k]; if (!e) return planta(id, k, S.e.codigo).estado;
+  const piso = { versao: 3, estilo: 'atlas', nome: achaB(id).nome, comodo: { ...COMODO }, predio: { tipos: [{ nome: achaB(id).nome, terreo: !k }], pilha: [0], andar: 0 }, ...e, objetos: e.objetos.slice() };
+  completaIluminacao(piso);
+  return piso;
 }
 const COMODO = { largura: 1000, profundidade: 1000, altura: 270, piso: 'carvalho', parede: 'claro' };
 const preparados = new Map(), chavePiso = (id, k) => `${S.e.codigo}/${id}/${k}`;         // andares já conferidos e com os modelos na memória

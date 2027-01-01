@@ -2,7 +2,7 @@
 // Só os modelos 3D e as texturas deles saem direto da cópia, porque são muitos e quase não mudam: a atualização chega na visita seguinte.
 const COFRE = 'interiores-v1';
 // Carregados só quando alguém abre o quarteirão ou o jogo. Guardados na instalação, para funcionarem sem internet desde o começo.
-const DEPOIS = ['./', 'quarteirao.js', 'quarteirao-dados.js', 'plantas-torre.js', 'bairro.js', 'bairro-modelos.js', 'bairro.json', 'jogo.js', 'personagem.js', 'personagem.glb', 'acoes.js', 'lod-worker.js', 'vendor/meshopt_simplifier.js', 'efeitos/index.js', ...['ceu', 'sombras', 'materiais', 'vegetacao', 'agua', 'cenario', 'particulas', 'vida', 'som', 'reflexos', 'visibilidade', 'cache', 'trabalho', 'tarefas', 'operario', 'vegetacao-calculo', 'pos'].map(n => `efeitos/${n}.js`)];
+const DEPOIS = ['./', 'quarteirao.js', 'quarteirao-dados.js', 'plantas-torre.js', 'bairro.js', 'bairro-modelos.js', 'bairro.json', 'jogo.js', 'lighting.js', 'personagem.js', 'personagem.glb', 'acoes.js', 'lod-worker.js', 'vendor/meshopt_simplifier.js', 'efeitos/index.js', ...['ceu', 'sombras', 'materiais', 'vegetacao', 'agua', 'cenario', 'particulas', 'vida', 'som', 'reflexos', 'visibilidade', 'cache', 'trabalho', 'tarefas', 'operario', 'vegetacao-calculo', 'pos'].map(n => `efeitos/${n}.js`)];
 const fonte = u => /^fonts\.(googleapis|gstatic)\.com$/.test(u.hostname), guarda = async (q, r) => { if (r.ok || r.type === 'opaque') await (await caches.open(COFRE)).put(q, r).catch(() => { }); };      // sem espaço, segue sem guardar
 // A página entra no cofre sem os parâmetros do endereço
 const chave = q => q.mode === 'navigate' ? new URL('./', self.registration.scope).href : q;
