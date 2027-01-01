@@ -1,0 +1,653 @@
+:root {
+  --panel: #0d2a32;
+  --panel-alt: #1b4650;
+  --text: #eef5f3;
+  --muted: #a9c4c6;
+  --accent: #8deff0;
+  --action: #ffc94d;
+  --top: max(12px, env(safe-area-inset-top));
+  --bottom: max(14px, env(safe-area-inset-bottom));
+  --left: max(12px, env(safe-area-inset-left));
+  --right: max(12px, env(safe-area-inset-right));
+}
+* {
+  box-sizing: border-box;
+  min-width: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+[hidden] {
+  display: none !important;
+}
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+body {
+  position: fixed;
+  inset: 0;
+  color-scheme: dark;
+  background: #bcd9e2;
+  color: var(--text);
+  font:
+    16px/1.35 Figtree,
+    system-ui,
+    sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+#quarteirao,
+#qarea {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+#qcena {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+#qaviso {
+  position: absolute;
+  left: 50%;
+  top: 38%;
+  transform: translate(-50%, -50%);
+  background: var(--panel);
+  border-radius: 16px;
+  padding: 12px 20px;
+  font-size: 20px;
+  font-weight: 600;
+  max-width: calc(100% - 24px);
+  text-align: center;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+#qaviso:empty {
+  display: none;
+}
+#jtela {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+#jtela button,
+#jpainel,
+#jmenu,
+#jmapao {
+  pointer-events: auto;
+}
+#jlugar {
+  position: absolute;
+  left: var(--left);
+  top: var(--top);
+  max-width: calc(100% - var(--left) - var(--right) - 60px);
+  min-height: 48px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  background: #0d2a32e6;
+  border-radius: 16px;
+  padding: 6px 16px;
+  line-height: 1.25;
+}
+#jlugar b {
+  font-weight: 600;
+}
+#jlugar small {
+  font-size: 13.5px;
+  color: var(--muted);
+}
+#babre,
+#bgira {
+  position: absolute;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: #0d2a32e6;
+  display: grid;
+  place-items: center;
+}
+#babre {
+  right: var(--right);
+  top: var(--top);
+}
+#bgira {
+  left: var(--left);
+  bottom: var(--bottom);
+}
+svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#jtela button:active {
+  transform: scale(0.95);
+}
+#jmapa {
+  position: absolute;
+  right: var(--right);
+  bottom: var(--bottom);
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 3px solid var(--panel);
+  background: #17363f;
+}
+#jmapa canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#jacao {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--bottom) + 104px);
+  translate: -50% 0;
+  width: min(280px, calc(100% - var(--left) - var(--right)));
+  min-height: 54px;
+  border-radius: 27px;
+  background: var(--action);
+  color: #2b1d00;
+  padding: 6px 18px;
+  line-height: 1.2;
+  text-align: center;
+}
+#jacao b {
+  display: block;
+  font-weight: 700;
+}
+#jacao span {
+  display: block;
+  font-size: 13.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#jnomes button {
+  position: absolute;
+  translate: -50% -100%;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 18px;
+  background: var(--action);
+  color: #2b1d00;
+  font-weight: 600;
+  font-size: 14px;
+  white-space: nowrap;
+}
+#jnomes button::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  margin-left: -6px;
+  border: 6px solid transparent;
+  border-top-color: var(--action);
+  border-bottom: 0;
+}
+#jnomes .longe::after {
+  display: none;
+}
+#jnomes .longe {
+  background: #ffc94dd9;
+}
+#jfala {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--bottom) + 172px);
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 48px);
+  background: #0d2a32f2;
+  border-radius: 16px;
+  padding: 10px 18px;
+  text-align: center;
+}
+#dica {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--bottom) + 172px);
+  transform: translateX(-50%);
+  width: min(310px, calc(100% - 32px));
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: #0d2a32f2;
+  border-radius: 20px;
+  padding: 10px 18px 10px 12px;
+  pointer-events: none;
+  transition: opacity 0.25s 0.55s;
+}
+#dica p {
+  margin: 0;
+  flex: 1;
+  line-height: 1.3;
+  color: var(--muted);
+}
+#dica b {
+  display: block;
+  font-size: 19px;
+  color: var(--text);
+}
+#dica.completed {
+  opacity: 0;
+}
+#dica svg {
+  width: 108px;
+  height: 72px;
+  flex: none;
+  stroke-width: 2.5;
+}
+#dica .trail {
+  stroke: var(--muted);
+  opacity: 0.5;
+  stroke-width: 3;
+  stroke-dasharray: 1 7;
+}
+#dica .character {
+  stroke: var(--action);
+  stroke-width: 3.5;
+}
+#dica .character circle {
+  fill: var(--action);
+}
+#dica .hand {
+  fill: var(--text);
+  stroke: var(--panel);
+  stroke-width: 1.5;
+}
+#dica .ripple {
+  stroke: var(--accent);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.tap .character {
+  animation: walk 2.6s infinite;
+}
+.tap .hand {
+  animation: press 2.6s infinite;
+}
+.tap .ripple {
+  animation: pulse 2.6s infinite;
+}
+.hold .finger {
+  animation: drag 3.2s infinite ease-in-out;
+}
+.hold .character {
+  animation: follow 3.2s infinite ease-in-out;
+}
+.hold .ripple {
+  fill: #8deff055;
+}
+@keyframes walk {
+  0%,
+  24% {
+    transform: none;
+  }
+  70%,
+  100% {
+    transform: translateX(30px);
+  }
+}
+@keyframes press {
+  0%,
+  30%,
+  100% {
+    transform: translateY(5px);
+  }
+  14%,
+  18% {
+    transform: none;
+  }
+}
+@keyframes pulse {
+  0%,
+  14% {
+    transform: scale(0.3);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  45%,
+  100% {
+    transform: scale(1.5);
+    opacity: 0;
+  }
+}
+@keyframes drag {
+  0%,
+  100% {
+    transform: translateX(-22px);
+  }
+  50% {
+    transform: none;
+  }
+}
+@keyframes follow {
+  0%,
+  8%,
+  100% {
+    transform: none;
+  }
+  58% {
+    transform: translateX(26px);
+  }
+}
+#quarteirao:has(#jpainel:not([hidden]), #jmapao:not([hidden]), #jmenu:not([hidden])) #dica {
+  visibility: hidden;
+}
+#quarteirao:has(#dica:not([hidden])) #jfala {
+  bottom: calc(var(--bottom) + 276px);
+}
+#jmenu {
+  position: absolute;
+  right: var(--right);
+  top: calc(var(--top) + 58px);
+  width: min(300px, calc(100% - 24px));
+  max-height: calc(100% - var(--top) - var(--bottom) - 58px);
+  overflow: auto;
+  background: var(--panel);
+  border-radius: 20px;
+  padding: 8px 18px 16px;
+}
+#jmenu button {
+  display: flex;
+  width: 100%;
+  min-height: 52px;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 500;
+}
+#jmenu i {
+  width: 46px;
+  height: 28px;
+  border-radius: 14px;
+  background: var(--panel-alt);
+  position: relative;
+  transition: background 0.15s;
+}
+#jmenu i::after {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.15s;
+}
+#jmenu [aria-checked='true'] i {
+  background: var(--accent);
+}
+#jmenu [aria-checked='true'] i::after {
+  transform: translateX(18px);
+  background: #08262d;
+}
+#jmenu ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 14px 0 0;
+  border-top: 1px solid var(--panel-alt);
+  display: grid;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 15px;
+}
+#jmenu li b {
+  color: var(--text);
+  font-weight: 600;
+}
+#mfonte {
+  margin: 14px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+a {
+  color: inherit;
+}
+#jpainel {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  margin: 0 auto;
+  max-width: 520px;
+  background: var(--panel);
+  border-radius: 24px 24px 0 0;
+  padding: 18px 18px calc(var(--bottom) + 4px);
+  animation: slide-in 0.18s ease-out;
+}
+#jpainel h2 {
+  font-size: 18px;
+  margin: 0 0 12px;
+  text-align: center;
+}
+#jpainel button {
+  background: var(--panel-alt);
+  min-height: 54px;
+  border-radius: 14px;
+  font-weight: 600;
+  font-size: 17px;
+}
+#jpainel button:disabled {
+  opacity: 0.4;
+}
+@keyframes slide-in {
+  from {
+    transform: translateY(40%);
+    opacity: 0;
+  }
+}
+.jandares {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 46vh;
+  overflow: auto;
+}
+.jandares [aria-pressed='true'] {
+  background: var(--accent) !important;
+  color: #08262d;
+}
+.jescada {
+  display: grid;
+  gap: 8px;
+}
+#jpainel .jcancela {
+  width: 100%;
+  margin-top: 8px;
+  background: none;
+  color: var(--muted);
+}
+#jmapao {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: #0d2a32f7;
+  padding: var(--top) 12px var(--bottom);
+}
+#jmapao h2 {
+  margin: 0;
+  font-size: 20px;
+  text-align: center;
+}
+#jmapao p {
+  margin: 6px auto 0;
+  max-width: 320px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 15px;
+}
+#jmapao canvas {
+  border-radius: 20px;
+  touch-action: manipulation;
+}
+#jmapao button {
+  background: var(--panel-alt);
+  min-height: 52px;
+  padding: 0 40px;
+  border-radius: 26px;
+  font-weight: 600;
+}
+#jtela::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: #0d2a32;
+  opacity: 0;
+  transition: opacity 0.25s;
+  pointer-events: none;
+}
+#jtela.viaja::before {
+  opacity: 1;
+}
+#abre {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 32px;
+  text-align: center;
+}
+#abre h1 {
+  margin: 0;
+  font-size: 34px;
+  line-height: 1.05;
+  font-weight: 700;
+}
+#abre p {
+  margin: 0;
+  color: var(--muted);
+}
+#trilho {
+  width: 200px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--panel-alt);
+  overflow: hidden;
+}
+#barra {
+  height: 100%;
+  width: 6%;
+  border-radius: 3px;
+  background: var(--action);
+  transition: width 0.3s;
+}
+#fonte {
+  position: absolute;
+  left: 24px;
+  right: 24px;
+  bottom: calc(var(--bottom) + 8px);
+  font-size: 13px;
+}
+#denovo {
+  display: none;
+  background: var(--action);
+  color: #2b1d00;
+  font-weight: 700;
+  min-height: 52px;
+  padding: 0 32px;
+  border-radius: 26px;
+}
+.error #denovo {
+  display: block;
+}
+.error #trilho {
+  display: none;
+}
+@media (max-height: 520px) {
+  #jacao {
+    bottom: var(--bottom);
+  }
+  #jfala,
+  #dica {
+    bottom: calc(var(--bottom) + 66px);
+  }
+  #quarteirao:has(#dica:not([hidden])) #jfala {
+    bottom: calc(var(--bottom) + 170px);
+  }
+  .jandares {
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+#qcena:focus-visible {
+  outline-offset: -3px;
+}
+#jmapa:focus-visible {
+  outline-offset: 2px;
+}
+#jmenu {
+  z-index: 1;
+  overscroll-behavior: contain;
+}
+#jtela::before {
+  z-index: 3;
+}
+#jpainel .jcircuitos {
+  display: grid;
+  gap: 12px;
+  max-height: 46vh;
+  overflow: auto;
+}
+.jcircuitos section > div {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+#jpainel .jcircuitos [aria-pressed='true'] {
+  background: var(--accent);
+  color: #08262d;
+}
+
+@media (max-height: 520px) {
+  #jacao {
+    width: min(280px, calc(100% - var(--left) - var(--right) - 180px));
+  }
+}

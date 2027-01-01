@@ -1,20 +1,229 @@
-// Faz o app abrir sem internet. Com rede, a versão nova sempre vem primeiro; sem rede, vale a última cópia guardada.
-// Só os modelos 3D e as texturas deles saem direto da cópia, porque são muitos e quase não mudam: a atualização chega na visita seguinte.
-const COFRE = 'interiores-v1';
-// Carregados só quando alguém abre o quarteirão ou o jogo. Guardados na instalação, para funcionarem sem internet desde o começo.
-const DEPOIS = ['./', 'quarteirao.js', 'quarteirao-dados.js', 'plantas-torre.js', 'bairro.js', 'bairro-modelos.js', 'bairro.json', 'jogo.js', 'lighting.js', 'personagem.js', 'personagem.glb', 'acoes.js', 'lod-worker.js', 'vendor/meshopt_simplifier.js', 'efeitos/index.js', ...['ceu', 'sombras', 'materiais', 'vegetacao', 'agua', 'cenario', 'particulas', 'vida', 'som', 'reflexos', 'visibilidade', 'cache', 'trabalho', 'tarefas', 'operario', 'vegetacao-calculo', 'pos'].map(n => `efeitos/${n}.js`)];
-const fonte = u => /^fonts\.(googleapis|gstatic)\.com$/.test(u.hostname), guarda = async (q, r) => { if (r.ok || r.type === 'opaque') await (await caches.open(COFRE)).put(q, r).catch(() => { }); };      // sem espaço, segue sem guardar
-// A página entra no cofre sem os parâmetros do endereço
-const chave = q => q.mode === 'navigate' ? new URL('./', self.registration.scope).href : q;
+// Keep the scope at the site root, including deployments below a Pages prefix.
+const cacheName = 'interiores-v3';
+const shell = [
+  './',
+  'celular.html',
+  'manifest.webmanifest',
+  'data/character.glb',
+  'data/mobile-floors/terreos.json',
+  'data/neighborhood/neighborhood.json',
+  'data/atlas/atlas.json',
+  'data/atlas/meshes.json',
+  'models/catalog.json',
+  'optimized-models/index.json',
+  // Runtime modules, including lazy imports and worker entry points.
+  'src/app/bootstrap.js',
+  'src/app/install.js',
+  'src/assets/atlas.js',
+  'src/assets/catalog.js',
+  'src/assets/furniture.js',
+  'src/assets/furniture/bathroom.js',
+  'src/assets/furniture/bedroom.js',
+  'src/assets/furniture/building.js',
+  'src/assets/furniture/decor.js',
+  'src/assets/furniture/dining-room.js',
+  'src/assets/furniture/doors-and-windows.js',
+  'src/assets/furniture/finishes.js',
+  'src/assets/furniture/geometry.js',
+  'src/assets/furniture/kids-room.js',
+  'src/assets/furniture/kitchen.js',
+  'src/assets/furniture/laundry-room.js',
+  'src/assets/furniture/lighting.js',
+  'src/assets/furniture/living-room.js',
+  'src/assets/furniture/office.js',
+  'src/assets/furniture/outdoor.js',
+  'src/assets/furniture/recreation.js',
+  'src/assets/furniture/shared-shapes.js',
+  'src/assets/loading/atlas-geometry.js',
+  'src/assets/loading/glb-decoder.js',
+  'src/assets/loading/lod-worker-client.js',
+  'src/assets/model-loader.js',
+  'src/assets/styles.js',
+  'src/editor/editor.js',
+  'src/editor/floor-mesh.js',
+  'src/editor/history.js',
+  'src/editor/placement.js',
+  'src/game/character.js',
+  'src/game/character/foot-placement.js',
+  'src/game/character/interaction-audio.js',
+  'src/game/character/interaction-rules.js',
+  'src/game/character/interaction-visuals.js',
+  'src/game/input.js',
+  'src/game/interactions.js',
+  'src/game/lighting-circuits.js',
+  'src/game/navigation.js',
+  'src/game/session.js',
+  'src/game/touch.js',
+  'src/generation/building-assembly.js',
+  'src/generation/clearance.js',
+  'src/generation/furnishing.js',
+  'src/generation/index.js',
+  'src/generation/layout.js',
+  'src/generation/lighting-layout.js',
+  'src/generation/placement-geometry.js',
+  'src/generation/procedural.js',
+  'src/generation/random.js',
+  'src/generation/room-placement.js',
+  'src/generation/templates/blocks.js',
+  'src/generation/templates/building-presets.js',
+  'src/generation/templates/furnishing-attempts.js',
+  'src/generation/templates/houses.js',
+  'src/generation/templates/presets.js',
+  'src/generation/templates/room-layout.js',
+  'src/generation/templates/room-style.js',
+  'src/generation/templates/rooms.js',
+  'src/generation/templates/seeded-random.js',
+  'src/generation/tower-layouts.js',
+  'src/i18n/pt-BR.js',
+  'src/mobile/floor.js',
+  'src/mobile/main.js',
+  'src/mobile/mobile.css',
+  'src/persistence/project-codec.js',
+  'src/persistence/project-storage.js',
+  'src/persistence/zip.js',
+  'src/rendering/effects/audio.js',
+  'src/rendering/effects/cache.js',
+  'src/rendering/effects/materials.js',
+  'src/rendering/effects/metrics.js',
+  'src/rendering/effects/particles.js',
+  'src/rendering/effects/postprocessing.js',
+  'src/rendering/effects/quality.js',
+  'src/rendering/effects/reflections.js',
+  'src/rendering/effects/registry.js',
+  'src/rendering/effects/scenery.js',
+  'src/rendering/effects/vegetation-math.js',
+  'src/rendering/effects/vegetation.js',
+  'src/rendering/effects/visibility.js',
+  'src/rendering/effects/water.js',
+  'src/rendering/effects/wildlife.js',
+  'src/rendering/lighting/room-light-map.js',
+  'src/rendering/lighting/shadows.js',
+  'src/rendering/lighting/sky.js',
+  'src/rendering/lod.js',
+  'src/rendering/materials/style-materials.js',
+  'src/rendering/mesh-batching.js',
+  'src/rendering/mesh-primitives.js',
+  'src/rendering/walls.js',
+  'src/ui/game/hud.js',
+  'src/ui/game/panels.js',
+  'src/ui/styles/main.css',
+  'src/workers/effects-worker.js',
+  'src/workers/lod-worker.js',
+  'src/workers/pool.js',
+  'src/workers/tasks.js',
+  'src/world/block-geometry.js',
+  'src/world/building-models.js',
+  'src/world/city-block-data.js',
+  'src/world/city-block.js',
+  'src/world/coordinates.js',
+  'src/world/floor-loader.js',
+  'src/world/floor-panel.js',
+  'src/world/floor-session.js',
+  'src/world/neighborhood.js',
+  'src/world/neighborhood/coordinates.js',
+  'src/world/neighborhood/geometry-batches.js',
+  'src/world/neighborhood/map-data.js',
+  'src/world/neighborhood/scenery.js',
+  'src/world/visibility.js',
+  'vendor/BufferGeometryUtils.js',
+  'vendor/GLTFExporter.js',
+  'vendor/GLTFLoader.js',
+  'vendor/RoundedBoxGeometry.js',
+  'vendor/SkeletonUtils.js',
+  'vendor/meshopt_decoder.module.js',
+  'vendor/meshopt_simplifier.js',
+  'vendor/three.module.min.js',
+];
+const isFont = (url) => /^fonts\.(googleapis|gstatic)\.com$/.test(url.hostname);
 
-self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(COFRE).then(c => Promise.all(DEPOIS.map(u => c.add(u).catch(() => { }))))); });
-self.addEventListener('activate', e => e.waitUntil(caches.keys().then(l => Promise.all(l.filter(n => n.startsWith('interiores-') && n !== COFRE).map(n => caches.delete(n)))).then(() => self.clients.claim())));
-// Na primeira visita, os arquivos chegam antes deste script: a página manda a lista do que carregou
-self.addEventListener('message', e => { if (!Array.isArray(e.data?.guarda)) return; e.waitUntil(caches.open(COFRE).then(async c => { for (const u of e.data.guarda) { const x = new URL(u, self.location); if ((x.origin === self.location.origin || fonte(x)) && !await c.match(u)) await fetch(u, x.origin === self.location.origin ? {} : { mode: 'no-cors' }).then(r => guarda(u, r)).catch(() => { }); } e.ports[0]?.postMessage('pronto'); })); });
-self.addEventListener('fetch', e => {
-  const q = e.request, u = new URL(q.url); if (q.method !== 'GET' || q.headers.has('range') || u.origin !== self.location.origin && !fonte(u)) return; const k = chave(q);
-  const rede = () => fetch(q).then(r => { const copia = r.clone(); e.waitUntil(guarda(k, copia)); return r; });
-  const cofre = () => caches.match(k, { ignoreVary: true });
-  if (fonte(u) || /\/modelos(-leves)?\/.+\.(glb|png|jpg)$/.test(u.pathname)) e.respondWith(cofre().then(r => { if (!r) return rede(); if (!fonte(u)) e.waitUntil(rede().catch(() => { })); return r; }));
-  else e.respondWith(rede().catch(async x => { const r = await cofre(); if (r) return r; throw x; }));
+self.addEventListener('install', (event) => {
+  // Do not replace an installed version with a partially downloaded module graph.
+  event.waitUntil(
+    caches
+      .open(cacheName)
+      .then((cache) => cache.addAll(shell))
+      .then(() => self.skipWaiting()),
+  );
+});
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key.startsWith('interiores-') && key !== cacheName)
+            .map((key) => caches.delete(key)),
+        ),
+      )
+      .then(() => self.clients.claim()),
+  );
+});
+
+async function save(request, response) {
+  if (response.ok || response.type === 'opaque') {
+    // A full cache must not prevent online use.
+    await caches
+      .open(cacheName)
+      .then((cache) => cache.put(request, response))
+      .catch(() => {});
+  }
+}
+
+// The first visit may have loaded resources before the worker took control.
+self.addEventListener('message', (event) => {
+  if (!Array.isArray(event.data?.guarda)) return;
+  event.waitUntil(
+    (async () => {
+      const cache = await caches.open(cacheName);
+      for (const path of event.data.guarda) {
+        const url = new URL(path, self.location);
+        if ((url.origin === self.location.origin || isFont(url)) && !(await cache.match(url))) {
+          await fetch(url, isFont(url) ? { mode: 'no-cors' } : {})
+            .then((response) => save(url, response))
+            .catch(() => {});
+        }
+      }
+      event.ports[0]?.postMessage('pronto');
+    })(),
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const request = event.request;
+  const url = new URL(request.url);
+  if (
+    request.method !== 'GET' ||
+    request.headers.has('range') ||
+    (url.origin !== self.location.origin && !isFont(url))
+  )
+    return;
+  let key = request;
+  if (request.mode === 'navigate') {
+    const mobileEntry = new URL('./celular.html', self.registration.scope);
+    key = url.pathname === mobileEntry.pathname ? mobileEntry.href : self.registration.scope;
+  }
+  const cached = () => caches.match(key, { cacheName, ignoreVary: true });
+  const network = async () => {
+    const response = await fetch(request);
+    event.waitUntil(save(key, response.clone()));
+    return response;
+  };
+  if (isFont(url) || /\/(?:optimized-)?models\/.+\.(glb|png|jpg)$/.test(url.pathname)) {
+    event.respondWith(
+      cached().then((response) => {
+        if (!response) return network();
+        if (!isFont(url)) event.waitUntil(network().catch(() => {}));
+        return response;
+      }),
+    );
+  } else {
+    event.respondWith(
+      network().catch(async (error) => {
+        const response = await cached();
+        if (response) return response;
+        throw error;
+      }),
+    );
+  }
 });
