@@ -524,15 +524,14 @@ function cortaPredios() {
   for (const id of [...J.cortados]) if (!tapa.has(id)) { descorta(id); mudou = true; } for (const id of tapa) if (!J.cortados.has(id)) { J.cortados.add(id); S.predios.get(id).visible = false; mudou = true; } if (mudou) c.sombra(); if (D) someParedes(f);
 }
 // As paredes entre a câmera e o cômodo do personagem, com tudo o que está preso nelas: somem no modo Cortadas e baixam até o rodapé no Automático.
-// Inteiras deixa todas em pé e Baixas baixa todas. O móvel alto que tapa o personagem some em qualquer modo.
+// Inteiras deixa todas em pé e Baixas baixa todas.
 function someParedes(f) {
   const D = S.dentro, g = malhaAndar(), A = J.andar, M = g?.userData.muros; if (!D?.aberto || !M || !A) return; const modo = modoParede(), corta = modo === 'cortadas', auto = corta || modo === 'automatico', { x, z } = J.pos; if (J.sala) J.ultima = J.sala; const sala = J.sala || (A.salas.includes(J.ultima) ? J.ultima : null);
   // em terceira pessoa a câmera fica dentro do cômodo: só baixam paredes quando ela passa por cima delas
   let olha = auto; if (J.vista && !corta) { f = [Math.sin(J.vista.az), Math.cos(J.vista.az)]; const p = S.cam.position; olha = auto && p.y > J.y + 2.6 && !(sala && naCaixa(p.x, p.z, sala.r)); }
   const areas = olha ? [sombraDe([x - .4, z - .4, x + .4, z + .4], f, 3.5)] : []; if (olha && sala) { const [a, b, e, h] = sala.r; areas.push(sombraDe([a + .2, b + .2, e - .2, h - .2], f, 3.4)); }
   const some = new Set(), linhas = []; for (const s of A.salas) for (const k of [0, 90, 180, 270]) { const l = LADOS[k](s.r); if (modo === 'baixas' || areas.some((p, i) => trecho(...l, p) > (i ? .3 : .1))) { some.add(`m:${s.id}:${k}`); linhas.push(l); } }
-  for (const i of J.infos) { if (g.userData.donos.get(i.o.id) !== 'a:' + i.o.id) continue; const p = sombraDe([x - .3, z - .3, x + .3, z + .3], f, i.H * 1.3); if (i.caixas.some(({ min: a, max: b }) => !naCaixa(x, z, [a.x, a.z, b.x, b.z], .05) && (trecho([a.x, a.z], [b.x, b.z], p) > .05 || trecho([a.x, b.z], [b.x, a.z], p) > .05))) some.add('a:' + i.o.id); }
-  const novo = J.someEm !== M || J.corta !== corta; J.someEm = M; J.corta = corta; M.g.visible = !corta; g.userData.soleiras.visible = corta; let troca = false;
+  const novo = J.someEm !== M || J.corta !== corta; J.someEm = M; J.corta = corta; M.g.visible = !corta; let troca = false;
   if (M.tampa !== D.tampa) { M.tampa = D.tampa; troca = true; M.junta((D.tampa?.children || []).filter(m => m.userData.fachada).map((o, i) => ({ chave: 'f:' + i, H: 2.73, a: o.userData.fachada[0], b: o.userData.fachada[1], objs: [{ o, y: 0, b: D.h }] }))); }
   for (const w of M.soltos) if (modo === 'baixas' || (linhas.length || areas.length) && fachadaNaFrente([w.a[0], -w.a[1]], [w.b[0], -w.b[1]], { linhas, areas })) some.add(w.chave);
   if (M.portas !== J.portas) { M.portas = J.portas; M.prende(J.portas.map(p => ({ chave: g.userData.donos.get(p.i.o.id), o: p.g, y: p.g.position.y, b: J.y }))); }

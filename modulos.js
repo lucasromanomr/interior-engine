@@ -284,9 +284,14 @@ export class Muros {
   }
   aplica(w) {
     const e = w.v * w.v * (3 - 2 * w.v), topo = BAIXA + (w.H - BAIXA) * e, s = w.paredes.length ? topo / w.H : .02 + .98 * e; for (const l of [w.objs, w.presos]) for (const q of l) { q.o.scale.y = s; q.o.position.y = q.b + (q.y - q.b) * s; q.o.visible = w.v > 0; }
+    if (w.decoracao) w.decoracao.visible = w.v === 1;
+    // A malha inteira começa 8 cm abaixo do piso. Durante a transição
+    // feche só a faixa que a escala descobriu. Sobrepor duas faces na
+    // mesma profundidade causava cintilação na base.
+    const pe = w.v > 0 ? -.08 * s : this.g.visible ? BAIXA : .01;
     for (const m of w.paredes) {
-      let i = m.ic, j = m.ip; for (const [a, b] of m.cheios) { this.caixa(this.capas, i++, m, a, b, topo, topo + CAPA); this.caixa(this.capas, i++, m, Math.max(a, m.ponta0), Math.min(b, m.ponta1), 0, RODAPE, .008); this.caixa(this.pes, j++, m, a, b, -.08, w.v < 1 ? BAIXA : -.08); }
-      for (const [a, b] of m.portas) { this.caixa(this.capas, i++, m, a, b, topo, w.v > 0 ? topo + CAPA : topo); this.caixa(this.pes, j++, m, a, b, -.08, w.v < 1 ? 0 : -.08); }
+      let i = m.ic, j = m.ip; for (const [a, b] of m.cheios) { this.caixa(this.capas, i++, m, a, b, topo, topo + CAPA); this.caixa(this.capas, i++, m, Math.max(a, m.ponta0), Math.min(b, m.ponta1), 0, RODAPE, .008); this.caixa(this.pes, j++, m, a, b, -.08, pe); }
+      for (const [a, b] of m.portas) { this.caixa(this.capas, i++, m, a, b, topo, w.v > 0 ? topo + CAPA : topo); this.caixa(this.pes, j++, m, a, b, -.08, Math.min(0, pe)); }
     } this.capas.instanceMatrix.needsUpdate = this.pes.instanceMatrix.needsUpdate = true;
   }
   // O que segue uma parede mas é refeito à parte, como portas e móveis: [{ chave, o, y, b }]
@@ -295,7 +300,9 @@ export class Muros {
   junta(l) { for (const w of this.soltos) this.por.delete(w.chave); this.soltos = l; for (const w of l) { w.v = w.alvo = 1; w.presos = []; w.paredes = []; this.por.set(w.chave, w); } }
   // baixa(chave) diz quem deve ficar baixa. ja: sem transição.
   poe(baixa, ja) {
-    let anda = false; ja ||= menosMovimento.matches; for (const w of this.por.values()) { const a = baixa(w.chave) ? 0 : 1; if (a === w.alvo && (!ja || w.v === a)) continue; w.alvo = a; if (ja) { w.v = a; this.aplica(w); } anda = true; }
+    const mudouCorte = this.corte !== !this.g.visible;
+    this.corte = !this.g.visible;
+    let anda = false; ja ||= menosMovimento.matches; for (const w of this.por.values()) { const a = baixa(w.chave) ? 0 : 1; if (a === w.alvo && (!ja || w.v === a)) { if (mudouCorte && !w.v) this.aplica(w); continue; } w.alvo = a; if (ja) { w.v = a; this.aplica(w); } anda = true; }
     if (!anda) return; if (ja) this.mexeu(true); else if (!this.pedido) { this.antes = 0; this.pedido = requestAnimationFrame(this.passo); }
   }
   passo = agora => {

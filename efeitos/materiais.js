@@ -237,7 +237,7 @@ function fusao(F, familiaDe) {
   const serve = o => { const m = o.isMesh && o.material, G = o.geometry; return m && !Array.isArray(m) && m.type === 'MeshStandardMaterial' && !m.transparent && !m.alphaTest && !m.vertexColors && !m.flatShading && !Object.hasOwn(m, 'onBeforeCompile') && !m.emissive.getHex() && !NADA.some(k => m[k]) && !m.clippingPlanes && (G.junta || G.index && G.attributes.uv) && o.receiveShadow && !o.renderOrder && (!m.map || cam.cabe(m.map)); };
   // O que entra na fusão sai da vista na hora: assim ninguém calcula nem envia os vértices das originais.
   function separa(g) {
-    const f = { malhas: [], originais: [], muros: [], l: [] }, olha = (p, muro) => { for (const o of p.children) if (o.visible && serve(o)) f.l.push({ o, muro }); }; olha(g, -1); for (const m of g.children) if (m.userData.muro || m.name === 'soleiras') { olha(m, f.muros.length); f.muros.push({ g: m }); } f.alturas = criaAlturas(f.muros);
+    const f = { malhas: [], originais: [], muros: [], l: [] }, olha = (p, muro) => { for (const o of p.children) if (o.visible && serve(o)) f.l.push({ o, muro }); }; olha(g, -1); for (const m of g.children) if (m.userData.muro) { olha(m, f.muros.length); f.muros.push({ g: m }); } f.alturas = criaAlturas(f.muros);
     if (f.l.length < 12 || new Set(f.l.map(({ o }) => o.material.map?.source.uuid)).size > 250) f.l = []; for (const { o } of f.l) { some(o, true); f.originais.push(o); } return f;
   }
   // Manda uma malha para a placa sem desenhar nada
@@ -248,7 +248,7 @@ function fusao(F, familiaDe) {
     const res = f.camadas = cam.pega(f.l.map(({ o }) => o.material.map).filter(Boolean)); yield* res.pinta(); yield 'quadro'; for (const q of f.l) q.camada = q.o.material.map ? res.de(q.o.material.map) : 0;
     const r = yield* fundeAndar(f.l, f.muros, piso);
     f.l = []; f.malhas = r.malhas; // se o andar mudar durante os envios, para() já consegue liberar os buffers
-    for (const o of r.malhas) { o.name = 'fundido_piso'; if (g.userData.soleiras) o.paredes = g.userData.muros; envia(o.geometry); yield 'quadro'; }
+    for (const o of r.malhas) { o.name = 'fundido_piso'; if (g.userData.donos) o.paredes = g.userData.muros; envia(o.geometry); yield 'quadro'; }
     g.add(...r.malhas); g.updateMatrixWorld(true); f.pede = r.pede;
   }
   // O mesmo Worker pode ler o próximo lote do IndexedDB enquanto simplifica o atual.

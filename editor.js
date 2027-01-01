@@ -711,18 +711,40 @@ async function preparaPiso(e) {
 // Desenha um andar inteiro, visto do quarto de volta q, sem mexer no que está aberto no editor
 function* pisoDoJogo() {
   const g = new T.Group(), w = yield* criaSalas(true), usados = []; yield;
-  const vistos = [], muros = new Map(), donos = new Map(), muro = k => { if (!muros.has(k)) muros.set(k, new T.Group()); return muros.get(k); }; Object.assign(g.userData, { vistos, donos }); const lista = listaParedes(w), soleiras = new T.Group(), altos = new Map();
-  for (const c of w.children) { yield; for (const x of [...c.children]) if (x.name.startsWith('parede_')) { const pe = x.clone(); soleiras.add(pe); pe.position.add(c.position); pe.children[0].geometry = new T.BoxGeometry(...(x.userData.nx ? [.1, .09, x.userData.comp / 100] : [x.userData.comp / 100, .09, .1])); pe.children[0].rotation.set(0, 0, 0); pe.children[0].position.set(...x.userData.pe); x.position.add(c.position); muro(`m:${c.userData.sala}:${x.userData.giro}`).add(x); } }
-  const base = o => o.sobre ? base(acha(o.sobre)) : o, some = o => MODULOS[base(o).modulo].apoio !== 'teto', dono = o => { const b = base(o); return suspenso(b) ? `m:${b.sala || salaDe(b).id}:${b.giro}` : !/^(escada|elevador)/.test(b.modulo) && medidasDe(b).altura > 150 ? 'a:' + b.id : null; };
-  g.add(w); for (const o of estado.objetos) { if (!some(o)) continue; vistos.push(o.id); const k = dono(o); if (k) { donos.set(o.id, k); if (k[0] === 'a') altos.set(k, medidasDe(base(o)).altura / 100); } if (/^porta/.test(o.modulo)) continue; const x = pega(o), m = mundo(o); usados.push(x); x.position.set(m.x / 100, m.z / 100, m.y / 100); x.rotation.y = m.giro * Math.PI / 180; (k ? muro(k) : g).add(x); yield; }
-  const r = compacta(g, true), partes = new Map(); for (const [k, m] of muros) { yield; const f = compacta(m, true); f.name = k; f.userData.muro = k; r.add(f); partes.set(k, [{ o: f, y: 0, b: 0 }]); } usados.forEach(larga);
-  const M = r.userData.muros = new Muros([...lista.map(w => ({ ...w, chave: 'm:' + w.chave, objs: partes.get('m:' + w.chave) })), ...[...altos].map(([chave, H]) => ({ chave, H, objs: partes.get(chave) }))]), s = r.userData.soleiras = compacta(soleiras, true); s.name = 'soleiras'; r.add(M.g, s); return r;
+  const vistos = [], muros = new Map(), donos = new Map(), muro = k => { if (!muros.has(k)) muros.set(k, new T.Group()); return muros.get(k); }; Object.assign(g.userData, { vistos, donos }); const lista = listaParedes(w);
+  for (const c of w.children) { yield; for (const x of [...c.children]) if (x.muro) {
+    x.position.add(c.position); muro(`m:${c.userData.sala}:${x.muro.giro}`).add(x);
+  } }
+  // Só aberturas acompanham a escala da parede. Decoração presa nela
+  // aparece na altura original. Móveis no piso ficam fora da animação.
+  const base = o => o.sobre ? base(acha(o.sobre)) : o;
+  g.add(w);
+  for (const o of estado.objetos) {
+    const b = base(o), apoio = MODULOS[b.modulo].apoio;
+    if (apoio === 'teto') continue;
+    vistos.push(o.id);
+    const k = muroDe(b);
+    if (k) donos.set(o.id, 'm:' + k);
+    if (/^porta/.test(o.modulo)) continue;
+    const x = pega(o), m = mundo(o); usados.push(x);
+    x.position.set(m.x / 100, m.z / 100, m.y / 100); x.rotation.y = m.giro * Math.PI / 180;
+    (k ? muro((apoio === 'abertura' ? 'm:' : 'd:') + k) : g).add(x); yield;
+  }
+  const r = compacta(g, true), partes = new Map();
+  for (const [k, m] of muros) { yield; const f = compacta(m, true); f.name = f.userData.muro = k; r.add(f); partes.set(k, f); }
+  usados.forEach(larga);
+  const M = r.userData.muros = new Muros(lista.map(w => {
+    const chave = 'm:' + w.chave;
+    return { ...w, chave, objs: [{ o: partes.get(chave), y: 0, b: 0 }], decoracao: partes.get('d:' + w.chave) };
+  }));
+  // Em Cortadas o mesmo pé fecha o vão sob a parede oculta, sem uma
+  // segunda soleira da largura de duas paredes por cima do piso.
+  r.add(M.g, M.pes); return r;
 }
-// comJogo: todas as paredes até em cima, cada uma em um grupo com o que está preso nela, para o jogo poder sumir com a parede inteira. Os móveis altos também
-// ficam separados. As portas ficam de fora, porque no jogo elas abrem e fecham.
+// No jogo as portas ficam separadas para abrir e fechar.
 // Fora do jogo, o que não muda com o giro (chão e móveis soltos) é juntado uma vez e reaproveitado nos outros três lados.
-// comMuros: as paredes até em cima, para os modos que não são o "Cortadas". O desenho serve para os quatro lados. As paredes que sobem e baixam sempre juntas ficam
-// em um grupo só: a chave g:0110 diz em quais quartos de volta elas ficam em pé no modo automático.
+// comMuros: o desenho serve para os quatro lados. A chave g:0110 diz
+// em quais quartos de volta o grupo fica em pé no modo automático.
 let pisoBase = null;
 // Devolve o estado ao editor entre fatias: ele e o jogo podem usar estilos e plantas diferentes.
 async function adiantaPiso(e, q, comJogo) {

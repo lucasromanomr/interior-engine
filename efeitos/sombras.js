@@ -32,10 +32,42 @@ export const SOMBRA = `
 	vec2 ceuMediaX( vec2 v ) { return ( abs( dFdx( fract( gl_FragCoord.x * .5 ) < .5 ? v : vec2( 0. ) ) ) + abs( dFdx( fract( gl_FragCoord.x * .5 ) < .5 ? vec2( 0. ) : v ) ) ) * .5; }
 	vec2 ceuMediaY( vec2 v ) { return ( abs( dFdy( fract( gl_FragCoord.y * .5 ) < .5 ? v : vec2( 0. ) ) ) + abs( dFdy( fract( gl_FragCoord.y * .5 ) < .5 ? vec2( 0. ) : v ) ) ) * .5; }
 	vec2 ceuMedia( vec2 v ) { return ( ceuMediaY( ceuMediaX( v ) ) + ceuMediaX( ceuMediaY( v ) ) ) * .5; }
+	// No celular cada leitura já interpola quatro comparações no mapa.
+	// Filtro de tamanho fixo, sem a busca de bloqueadores da penumbra.
+	float ceuFiltra( int i, vec4 P, vec4 F, out float borda ) {
+		vec4 I = ceuInfo[ i ];
+		vec3 q = ( ceuM[ i ] * ( P + F * I.y ) ).xyz;
+		vec2 b = min( q.xy, 1. - q.xy );
+		borda = smoothstep( 0., I.w, min( b.x, b.y ) );
+		if ( borda <= 0. || q.z >= 1. || q.z <= 0. ) return 1.;
+		#ifdef DOUBLE_SIDED
+			q.z -= ( .05 + I.y * .25 ) / I.z;
+		#else
+			q.z -= ( .009 + I.y * .25 ) / I.z;
+		#endif
+		vec2 texel = ceuLugar.xy;
+		q.xy = ( ceuCanto[ i ] * 32. + clamp( q.xy * I.x, vec2( 1.5 ), vec2( I.x - 1.5 ) ) ) * texel;
+		if ( ceuSom.y < 2. ) return textureGrad( ceuMapa, q, vec2( 0. ), vec2( 0. ) );
+		vec3 d = vec3( texel * .6, 0. );
+		return .25 * ( textureGrad( ceuMapa, q + d, vec2( 0. ), vec2( 0. ) )
+			+ textureGrad( ceuMapa, q - d, vec2( 0. ), vec2( 0. ) )
+			+ textureGrad( ceuMapa, q + vec3( d.x, -d.y, 0. ), vec2( 0. ), vec2( 0. ) )
+			+ textureGrad( ceuMapa, q - vec3( d.x, -d.y, 0. ), vec2( 0. ), vec2( 0. ) ) );
+	}
 	// Procura quem faz a sombra e abre a penumbra com a distância: contato nítido, ponta macia. As derivadas ficam fora dos desvios
 	float ceuSombra( float nl ) {
 		vec3 dx = dFdx( vCeuP ), dy = dFdy( vCeuP ), N = cross( dx, dy ); float n2 = dot( N, N ), ponto = sqrt( min( dot( dx, dx ), dot( dy, dy ) ) ), quina = ceuQuina(); N = n2 > 0. ? N * inversesqrt( n2 ) : ceuLuz; float c = dot( N, ceuLuz ); if ( c < 0. ) { N = - N; c = - c; }
 		float sen = sqrt( max( 0., 1. - c * c ) ), raio = 0., e; vec4 P = vec4( vCeuP + N * .003, 1. ), F = vec4( N * .9 * sen, 0. );
+		if ( ceuSom.x == 0. ) {
+			#ifdef STANDARD
+				if ( nl <= 0. ) return 1.;
+			#endif
+			float perto = 1., peso = 0., borda;
+			if ( ceuTemPerto > .5 ) perto = ceuFiltra( 0, P, F, peso );
+			if ( peso >= 1. ) return perto;
+			float longe = ceuFiltra( 1, P, F, borda );
+			return mix( mix( 1., longe, borda ), perto, peso );
+		}
 		// Na borda do próximo, os quatro pontos do quadradinho se dividem entre ele e o distante, e a média faz a passagem
 		int i = 0; vec4 I = ceuInfo[ 0 ]; vec3 q = ( ceuM[ 0 ] * ( P + F * I.y ) ).xyz; vec2 b = min( q.xy, 1. - q.xy ); float w = ceuTemPerto * smoothstep( 0., I.w, min( b.x, b.y ) ), faixa = w * ( 1. - w ) * 99.;
 		if ( ceuTemPerto < .5 || w * 4. <= quina + .5 ) { i = 1; I = ceuInfo[ 1 ]; q = ( ceuM[ 1 ] * ( P + F * I.y ) ).xyz; b = min( q.xy, 1. - q.xy ); w = smoothstep( 0., I.w, min( b.x, b.y ) ); if ( ceuTemPerto < .5 ) faixa = 0.; } else w = 1.;
@@ -95,13 +127,17 @@ export function criaSombras(F) {
   const usa = (uniforme, x) => { const p = R.properties.get(uniforme.value); p.__webglTexture = x.t; p.__webglInit = true; };
   // est: onde o guardado é desenhado, na coluna col; no atlas, o mapa começa em (x, 0). alvo: 0 próximo, 1 distante
   const cascata = (est, tam, col, alvo) => ({ est, tam, col, alvo, x: alvo ? 0 : G.l, cam: new T.OrthographicCamera(-1, 1, 1, -1, 1, 460), M: m4(), info: v4(), frente: new T.Frustum(), dir: new T.Vector3(), foco: new T.Vector3(), r: 0, versao: -1, ok: false, cheio: false, sujos: [] });
-  const tamanho = n => min(n > 1 && !F.movel ? 4096 : 2048, R.capabilities.maxTextureSize >> 1);
+  const tamanho = n => min((F.movel ? 1024 : 2048) * n, R.capabilities.maxTextureSize >> 1);
   function abre() {
     fecha(); const l = tamanho(q), p = l / 2, alvoAntes = R.getRenderTarget();
-    if (!pCopia) { pCopia = programa(COPIA); pReduz = programa(REDUZ); pReduz2 = programa(REDUZ2); uDe = gl.getUniformLocation(pReduz, 'de'); uDeC = gl.getUniformLocation(pCopia, 'de'); vao = gl.createVertexArray(); cru = gl.createSampler(); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.samplerParameteri(cru, k, gl.NEAREST); }
-    const D16 = gl.DEPTH_COMPONENT16; G = { l, p, longeE: [faz(D16, l, l), faz(D16, l, l)], pertoE: faz(D16, l, p), mapa: faz(D16, l + p, l, true), bloco: faz(gl.RG16UI, (l + p) / 4, l / 4), blocao: faz(gl.RG16UI, (l + p) / 32, l / 32) };
+    if (!F.movel && !pCopia) { pCopia = programa(COPIA); pReduz = programa(REDUZ); pReduz2 = programa(REDUZ2); uDe = gl.getUniformLocation(pReduz, 'de'); uDeC = gl.getUniformLocation(pCopia, 'de'); vao = gl.createVertexArray(); cru = gl.createSampler(); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.samplerParameteri(cru, k, gl.NEAREST); }
+    // Samplers inteiros precisam de texturas válidas mesmo sem a busca.
+    const D16 = gl.DEPTH_COMPONENT16, blocosDe = k => F.movel ? faz(gl.RG16UI, 1, 1) : faz(gl.RG16UI, (l + p) / k, l / k);
+    G = { l, p, movel: F.movel, longeE: [faz(D16, l, l), faz(D16, l, l)], pertoE: faz(D16, l, p), mapa: faz(D16, l + p, l, true), bloco: blocosDe(4), blocao: blocosDe(32) };
     usa(u.ceuMapa, G.mapa); usa(u.ceuBloco, G.bloco); usa(u.ceuBlocao, G.blocao); P = [0, 1].map(i => cascata(G.pertoE, p, i, 0)); L = [0, 1].map(i => cascata(G.longeE[i], l, 0, 1));
-    u.ceuSom.value.set(BUSCA[q - 1], FILTRO[q - 1], .36, .02); u.ceuTemPerto.value = 0; u.ceuCanto.value[0].set(l / 32, 0); u.ceuCanto.value[1].set(0, 0); u.ceuLugar.value.set(1 / (l + p), 1 / l, l, p); u.ceuLampInfo.value.set(0, 4, 3, .0012); obra = null; contexto = ''; atual = distante = 0; R.setRenderTarget(alvoAntes);
+    if (G.movel) u.ceuSom.value.set(0, q === 1 ? 1 : 4, 0, 0);
+    else u.ceuSom.value.set(BUSCA[q - 1], FILTRO[q - 1], .36, .02);
+    u.ceuTemPerto.value = 0; u.ceuCanto.value[0].set(l / 32, 0); u.ceuCanto.value[1].set(0, 0); u.ceuLugar.value.set(1 / (l + p), 1 / l, l, p); u.ceuLampInfo.value.set(0, 4, 3, .0012); obra = null; contexto = ''; atual = distante = 0; R.setRenderTarget(alvoAntes);
   }
   function fecha() { if (!G) return; for (const x of [...G.longeE, G.pertoE, G.mapa, G.bloco, G.blocao]) { gl.deleteTexture(x.t); gl.deleteFramebuffer(x.f); R.properties.remove(x.rt); } for (const k of ['ceuMapa', 'ceuBloco', 'ceuBlocao']) { R.properties.remove(u[k].value); u[k].value = new T.Texture(); } G = P = L = null; E.unbindTexture(); }
 
@@ -116,6 +152,18 @@ export function criaSombras(F) {
   function passe(prog, destino, origem, l, k, dx, dy, sampler) { E.useProgram(prog); E.bindFramebuffer(gl.FRAMEBUFFER, destino.f); E.bindTexture(gl.TEXTURE_2D, origem.t, gl.TEXTURE0); gl.bindSampler(0, sampler); for (const [a, b, c, d] of l) { E.viewport(ret.set(a / k + dx, b / k + dy, (c - a) / k, (d - b) / k)); gl.drawArrays(gl.TRIANGLES, 0, 3); } gl.bindSampler(0, null); }
   function telas(f) { const antes = gl.getParameter(gl.VERTEX_ARRAY_BINDING); gl.bindVertexArray(vao); E.setBlending(0); E.disable(gl.CULL_FACE); E.setPolygonOffset(false); E.buffers.depth.setTest(true); E.buffers.depth.setFunc(T.AlwaysDepth); E.buffers.depth.setMask(true); E.buffers.color.setMask(true); E.buffers.stencil.setTest(false); E.activeTexture(gl.TEXTURE0); try { f(); } finally { gl.bindVertexArray(antes); } }
   const copia = (c, l) => { E.useProgram(pCopia); gl.uniform2i(uDeC, c.col * c.tam - c.x, 0); passe(pCopia, G.mapa, c.est, l, 1, c.x, 0, null); };
+  // Os dois buffers têm profundidade D16. Copie os retângulos diretamente,
+  // sem shader de tela nem consulta síncrona ao VAO. Devolva os dois alvos
+  // no estado registrado pelo WebGLState do three.js.
+  function copiaMovel(c, l) {
+    E.bindFramebuffer(gl.FRAMEBUFFER, G.mapa.f);
+    E.setScissorTest(false);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, c.est.f);
+    const x = c.col * c.tam;
+    try {
+      for (const [a, b, d, e] of l) gl.blitFramebuffer(a + x, b, d + x, e, a + c.x, b, d + c.x, e, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    } finally { gl.bindFramebuffer(gl.READ_FRAMEBUFFER, G.mapa.f); }
+  }
   function blocos(c, l) {
     E.useProgram(pReduz); gl.uniform2i(uDe, 0, 0); passe(pReduz, G.bloco, G.mapa, l, 4, c.x / 4, 0, cru);
     passe(pReduz2, G.blocao, G.bloco, l.map(([a, b, d, e]) => [max(0, a - 32), max(0, b - 32), min(c.tam, d + 32), min(c.tam, e + 32)]), 32, c.x / 32, 0, cru);
@@ -167,7 +215,9 @@ export function criaSombras(F) {
     if (mudou) { c.portas = portas; c.regioes = novas; }
     if (!mexe.length) return;
     c.cheio = false; c.sujos = novos;
-    telas(() => copia(c, mexe)); desenha(l, G.mapa.rt, c.cam, t, c.x); telas(() => blocos(c, mexe));
+    if (G.movel) copiaMovel(c, mexe); else telas(() => copia(c, mexe));
+    desenha(l, G.mapa.rt, c.cam, t, c.x);
+    if (!G.movel) telas(() => blocos(c, mexe));
   }
 
   /* ---------- Mapa guardado: pedido, obra aos poucos e troca ---------- */
@@ -215,7 +265,8 @@ export function criaSombras(F) {
     const interior = F.movel && J?.lotesPortas && S.dentro?.k && !perto;
     const parado = interior && !J.tarefa && !J.sumido && !J.efeitos.size &&
       ultimoPonto.distanceToSquared(J.pos) < .0001 && !J.lotesPortas.some(o => o.instanceMatrix.version !== o.versaoSombra);
-    const intervalo = q > 1 ? 6 : 24, distanteMs = perto ? (q > 1 ? 24 : 45) : parado ? 100 : intervalo;
+    const intervalo = G.movel ? (q > 1 ? 15 : 32) : (q > 1 ? 6 : 24);
+    const distanteMs = perto ? (G.movel ? 65 : q > 1 ? 24 : 45) : parado ? 100 : intervalo;
     const jaP = perto && (agora - tPerto > intervalo || P[atual].cheio);
     const jaL = agora - tLonge > distanteMs || L[distante].cheio;
     if (!jaP && !jaL) return lampada.passo(J, false);
@@ -248,7 +299,7 @@ export function criaSombras(F) {
   return {
     // perto e longe: { dir, foco, r, prof }; perto pode ser nulo. chave: muda quando o lugar é outro
     pede(x) { quer = x; },
-    nivel(n) { if (n === q && (!n || G?.l === tamanho(n))) return; q = n; if (q) { S.sol.shadow.map?.dispose(); S.sol.shadow.map = null; chaveMoveis = ''; abre(); } else { fecha(); for (const o of ligados) o.castShadow = false; ligados.clear(); moveis = []; quer = null; const J = F.jogo(); if (J) J.p.chao.material.opacity = 1; mapa.needsUpdate = true; } },
-    estado: () => ({ refeitos: conta, versao, atual, distante, obra: !!obra, moveis: moveis.length })
+    nivel(n) { if (n === q && (!n || G?.l === tamanho(n) && G.movel === F.movel)) return; q = n; if (q) { S.sol.shadow.map?.dispose(); S.sol.shadow.map = null; chaveMoveis = ''; abre(); } else { fecha(); for (const o of ligados) o.castShadow = false; ligados.clear(); moveis = []; quer = null; const J = F.jogo(); if (J) J.p.chao.material.opacity = 1; mapa.needsUpdate = true; } },
+    estado: () => ({ mapa: G?.l || 0, filtroMovel: !!G?.movel, refeitos: conta, versao, atual, distante, obra: !!obra, moveis: moveis.length })
   };
 }
