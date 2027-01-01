@@ -60,15 +60,16 @@ const byId = (id) => document.getElementById(id);
 const v3 = (x, y, z) => ({ value: new T.Vector3(x, y, z) }),
   color = (value) => ({ value: new T.Color(value) });
 
-export async function inicia({ S, Q, materiais, anoitece, sombra, PISO }) {
+export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi }) {
   const url = new URLSearchParams(location.search),
     gl = S.render.getContext();
   const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
   const softwareRenderer = /swiftshader|llvmpipe|software|basic render/i.test(
     debugInfo ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) : '',
   );
-  const mobilePointer = matchMedia('(pointer: coarse)').matches;
-  const { preferences, initialPreset } = readVisualPreferences(url, softwareRenderer);
+  const standalone = Boolean(mobileUi);
+  const mobilePointer = standalone || matchMedia('(pointer: coarse)').matches;
+  const { preferences, initialPreset } = readVisualPreferences(url, softwareRenderer, standalone);
   const F = {
     T,
     S,
@@ -76,13 +77,14 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO }) {
     PISO,
     materiais,
     sombra,
+    mobileUi,
     calmo: matchMedia('(prefers-reduced-motion: reduce)').matches,
     celular: mobilePointer,
-    nivel: 2,
+    nivel: standalone ? 0 : 2,
     predef: null,
     q: { ...presets.maxima },
     movel: preferences.movel ?? mobilePointer,
-    hora: readNumber(url.get('hora'), 0, 24, 17),
+    hora: readNumber(url.get('hora'), 0, 24, standalone && S.noite ? 21 : 17),
     ciclo: !url.has('hora') && preferences.ciclo,
     chuva: readNumber(url.get('chuva'), 0, 1, 0),
     escala: 1,
@@ -122,13 +124,18 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO }) {
   const callAll = (method, ...args) => {
     for (const name in F.modulos) callEffect(name, F.modulos[name], method, ...args);
   };
-  T.Material.prototype.onBeforeCompile = function (s) {
-    F.injeta(s);
+  const attachEffects = () => {
+    T.Material.prototype.onBeforeCompile = function (s) {
+      F.injeta(s);
+    };
+    F.grupo.name = 'efeitos';
+    F.grupo.visible = !standalone;
+    S.mundo.add(F.grupo);
   };
-  F.grupo.name = 'efeitos';
-  S.mundo.add(F.grupo);
-  S.fx = F;
-  window.fx = F;
+  if (!standalone) {
+    attachEffects();
+    S.fx = window.fx = F;
+  }
 
   // Expose the initial quality before effects construct their resources.
   const initialQuality = initialPreset === 'personalizada' ? preferences.q : presets[initialPreset];
@@ -144,8 +151,8 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO }) {
     compiledPrograms = new WeakSet();
   let initialFrame = null,
     environmentGenerator = null;
-  R.debug.checkShaderErrors = url.has('depura'); // Checking each shader waits on the driver and defeats parallel compilation.
-  if (parallelCompile) {
+  if (!standalone) R.debug.checkShaderErrors = url.has('depura');
+  if (parallelCompile && !standalone) {
     skipPendingPrograms();
     environmentGenerator = new T.PMREMGenerator(R);
     preparePrograms(
@@ -174,22 +181,35 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO }) {
   // Yield between module initializations to keep the page responsive.
   const yieldToPage = () => new Promise((resolve) => setTimeout(resolve));
   let ready = false;
-  for (const [index, name] of effectOrder.entries()) {
-    const result = loadedEffects[index];
-    if (result.status === 'rejected') {
-      console.error('efeito ' + name, result.reason);
-      continue;
-    }
-    if (result.value) {
-      try {
-        F.modulos[name] = result.value.cria(F) || {};
-      } catch (error) {
-        console.error('efeito ' + name, error);
+  async function initializeEffects() {
+    for (const [index, name] of effectOrder.entries()) {
+      const result = loadedEffects[index];
+      if (result.status === 'rejected') {
+        console.error('efeito ' + name, result.reason);
+        continue;
       }
+      if (result.value) {
+        try {
+          F.modulos[name] = result.value.cria(F) || {};
+        } catch (error) {
+          console.error('efeito ' + name, error);
+        }
+      }
+      await yieldToPage();
     }
-    await yieldToPage();
   }
-  await initialFrame;
+  if (!standalone) {
+    await initializeEffects();
+    await initialFrame;
+  }
+  const baseShadowSize = standalone ? S.sol.shadow.mapSize.clone() : null;
+  const baseDpr = mobileUi?.resolucao ?? 2;
+  if (standalone)
+    F.pixelRatio = (native) => {
+      if (!F.nivel) return Math.min(baseDpr, native);
+      const limit = F.movel || F.q.auto ? Math.min(2, native) : native;
+      return limit * F.escala;
+    };
 
   let night = null,
     previousFrame = 0,
@@ -225,11 +245,12 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO }) {
     F.grupo.visible = level > 0;
     S.render.toneMapping = level && useDirectRender() ? T.NeutralToneMapping : T.NoToneMapping;
     callAll('nivel', level);
+    if (standalone && !level) restoreBaseShadowSize();
     if (recompile) {
       night = null;
       if (!level) {
         F.u.uChuva.value = F.u.uMolhado.value = 0;
-        anoitece(!!S.noite);
+        anoitece(!!S.noite, standalone);
         S.luz?.();
       }
       S.cena.traverse((object) => {
@@ -246,6 +267,14 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO }) {
   F.poeNivel = (level) => F.poeQualidade(legacyPresets[level]);
   const useDirectRender = () =>
     F.nivel < 2 || !F.q.pos || !F.modulos.pos?.desenha || F.modulos.pos.quebrou;
+
+  function restoreBaseShadowSize() {
+    const shadow = S.sol.shadow;
+    if (shadow.mapSize.equals(baseShadowSize)) return;
+    shadow.map?.dispose();
+    shadow.map = null;
+    shadow.mapSize.copy(baseShadowSize);
+  }
 
   // Adaptive resolution uses the median frame interval over one second. Keep the current scale between 18 and 22 ms.
   // Lower the scale after two slow windows and raise it after several fast ones. Double the delay if a raise makes frames slower.
@@ -345,17 +374,19 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO }) {
       }
     }
   }
-  document.addEventListener('visibilitychange', () => {
+  const onVisibilityChange = () => {
     previousFrame = 0;
     restartSampling(1000);
-  });
+  };
+  if (!standalone) document.addEventListener('visibilitychange', onVisibilityChange);
   const metrics = createFrameMetrics(F, gl);
 
   // The game button jumps to dusk or late afternoon.
   F.noite = (enabled) => {
-    if (!F.nivel) return;
+    if (!F.nivel && !standalone) return;
     F.hora = enabled ? 21 : 17;
     night = enabled;
+    if (standalone) F.u.uNoite.value = Number(enabled);
     panel.updateWeather();
   };
   F.passo = (now) => {
@@ -589,14 +620,15 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO }) {
   // Prepare game modules, character and clipping shaders while the browser is idle.
   // Input delays the next batch and entering the game cancels it. Keep clones alive so Three.js retains their programs.
   let lastInput = 0;
-  for (const e of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'touchmove'])
-    addEventListener(
-      e,
-      () => {
-        lastInput = performance.now();
-      },
-      { passive: true, capture: true },
-    );
+  if (!standalone)
+    for (const e of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'touchmove'])
+      addEventListener(
+        e,
+        () => {
+          lastInput = performance.now();
+        },
+        { passive: true, capture: true },
+      );
   const waitForIdle = async () => {
     for (;;) {
       await new Promise((f) => (window.requestIdleCallback || setTimeout)(f));
@@ -697,7 +729,7 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO }) {
     step(now);
   };
   F.desenha = () => {
-    if (!ready || renderHold) {
+    if (!ready || (renderHold && (!standalone || F.nivel))) {
       S.sujo = true;
       return;
     }
@@ -715,7 +747,7 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO }) {
     }
   };
 
-  const panel = mountVisualPanel(F, preferences, metrics, () => {
+  const refreshMobileQuality = () => {
     // Only sky and post-processing recreate targets for the mobile option.
     for (const key of ['ceu', 'pos']) {
       if (F.modulos[key]) callEffect(key, F.modulos[key], 'nivel', F.nivel);
@@ -724,14 +756,85 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO }) {
     restartSampling(1500);
     sombra();
     S.sujo = true;
-  });
-  for (const k in F.modulos) {
-    callEffect(k, F.modulos[k], 'refez');
-    await yieldToPage();
+  };
+  let panel;
+  async function finishInitialization() {
+    for (const k in F.modulos) {
+      callEffect(k, F.modulos[k], 'refez');
+      await yieldToPage();
+    }
+    ready = true;
+    F.poeQualidade(initialPreset === 'personalizada' ? preferences.q : initialPreset);
   }
-  ready = true;
-  F.poeQualidade(initialPreset === 'personalizada' ? preferences.q : initialPreset);
-  if (parallelCompile && !selectedEffects) {
+
+  if (standalone) {
+    // Leave the live renderer on its original path until the panel and modules are ready.
+    const { cena, mundo, bairro } = S;
+    const beforeCompile = T.Material.prototype.onBeforeCompile;
+    const beforeRender = cena.onBeforeRender;
+    const renderShadowMap = R.shadowMap.render;
+    const { autoClear, toneMapping } = R;
+    const matrixAutoUpdate = [cena.matrixAutoUpdate, mundo.matrixAutoUpdate];
+    const updateWorldMatrix = Object.getOwnPropertyDescriptor(mundo, 'updateMatrixWorld');
+    const extras = bairro?.extras;
+    const open = byId('fxabre');
+    const onOpen = open?.onclick;
+    const onOpenKey = open?.onkeydown;
+    const controls = open?.getAttribute('aria-controls');
+    const expanded = open?.getAttribute('aria-expanded');
+    try {
+      panel = F.visualPanel = mountVisualPanel(F, preferences, metrics, refreshMobileQuality);
+      const openPanel = open.onclick;
+      open.onclick = onOpen;
+      attachEffects();
+      await initializeEffects();
+      if (!url.has('hora')) F.hora = S.noite ? 21 : 17;
+      await finishInitialization();
+      open.onclick = openPanel;
+    } catch (error) {
+      ready = false;
+      F.nivel = 0;
+      F.u.uNivel.value = 0;
+      callAll('nivel', 0);
+      F.grupo.removeFromParent();
+      cena.getObjectByName('fim-da-vista')?.removeFromParent();
+      T.Material.prototype.onBeforeCompile = beforeCompile;
+      cena.onBeforeRender = beforeRender;
+      [cena.matrixAutoUpdate, mundo.matrixAutoUpdate] = matrixAutoUpdate;
+      if (updateWorldMatrix) Object.defineProperty(mundo, 'updateMatrixWorld', updateWorldMatrix);
+      else delete mundo.updateMatrixWorld;
+      if (bairro) bairro.extras = extras;
+      R.shadowMap.render = renderShadowMap;
+      Object.assign(R, { autoClear, toneMapping });
+      R.setRenderTarget(null);
+      restoreBaseShadowSize();
+      if (open) {
+        open.onclick = onOpen;
+        open.onkeydown = onOpenKey;
+        for (const [attribute, value] of [
+          ['aria-controls', controls],
+          ['aria-expanded', expanded],
+        ]) {
+          if (value === null) open.removeAttribute(attribute);
+          else open.setAttribute(attribute, value);
+        }
+      }
+      byId('fxpainel')?.remove();
+      metrics.element.remove();
+      metrics.clearSamples();
+      anoitece(!!S.noite, true);
+      S.luz?.();
+      sombra();
+      throw error;
+    }
+    R.debug.checkShaderErrors = url.has('depura');
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    S.fx = window.fx = F;
+  } else {
+    panel = F.visualPanel = mountVisualPanel(F, preferences, metrics, refreshMobileQuality);
+    await finishInitialization();
+  }
+  if (!standalone && parallelCompile && !selectedEffects) {
     warmupGame().catch((error) => {
       if (error !== shaderPending) console.warn('efeito adianta', error);
     });

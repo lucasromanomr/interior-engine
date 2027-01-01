@@ -129,10 +129,14 @@ export function createFloorSession({
       // Leave the current floor in view while its replacement is built off-scene.
       let preparedMesh;
       if (getEditor().celular && state.jogo && !interior.malhas.has(floor + '/jogo')) {
-        await loader.prewarmFloor(interior.id, floor, project);
-        if (!isCurrent()) return;
-        preparedMesh = loader.takePrewarmedMesh(interior.id, floor, project);
-        if (!preparedMesh) throw new Error(`Could not prepare floor ${interior.id}/${floor}`);
+        // Effects can dispose reservations when disabled. Take an available mesh before yielding.
+        preparedMesh = loader.reservedMesh(project, true);
+        if (!preparedMesh) {
+          await loader.prewarmFloor(interior.id, floor, project);
+          if (!isCurrent()) return;
+          preparedMesh = loader.takePrewarmedMesh(interior.id, floor, project);
+          if (!preparedMesh) throw new Error(`Could not prepare floor ${interior.id}/${floor}`);
+        }
       }
       if (
         !state.jogo &&
@@ -180,8 +184,8 @@ export function createFloorSession({
     let mesh = meshes.get(key);
     if (!mesh) {
       mesh =
-        loader.takePrewarmedMesh(interior.id, interior.k, interior.aberto) ||
         preparedMesh ||
+        loader.takePrewarmedMesh(interior.id, interior.k, interior.aberto) ||
         ((state.jogo || movingWalls) && loader.reservedMesh(interior.aberto, true)) ||
         getEditor().desenhaPiso(interior.aberto, quarterTurn(), !!state.jogo, movingWalls);
       // Wall groups move, but their child mesh transforms stay fixed.

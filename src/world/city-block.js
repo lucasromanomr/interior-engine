@@ -145,6 +145,30 @@ function setFrame(q, vira = true) {
 let S = null,
   api = null; // Scene state and the editor API.
 let floorLoader, floorSession;
+let mobileVisuals;
+
+export function enableMobileVisuals() {
+  if (!api?.celular || !S?.jogo || !window.jogo)
+    return Promise.reject(new Error('The mobile game session is not ready.'));
+  mobileVisuals ??= import('../rendering/effects/registry.js')
+    .then(({ inicia }) =>
+      inicia({
+        S,
+        // Effects use the central block's bounds even when the neighborhood supplies the ground.
+        Q: QUARTEIRAO,
+        materiais: materials,
+        anoitece,
+        sombra: invalidateShadows,
+        PISO,
+        mobileUi: api.celular,
+      }),
+    )
+    .catch((error) => {
+      mobileVisuals = undefined;
+      throw error;
+    });
+  return mobileVisuals;
+}
 const newSeed = () =>
   Array.from(
     crypto.getRandomValues(new Uint8Array(6)),
@@ -511,7 +535,10 @@ function renderFrame(agora) {
       S.sujo = true;
     }
     const c = S.canvas;
-    const r = Math.min(api.celular?.resolucao ?? 2, devicePixelRatio || 1) * (S.fx?.escala || 1);
+    const nativeDpr = devicePixelRatio || 1;
+    const r = S.fx?.mobileUi
+      ? S.fx.pixelRatio(nativeDpr)
+      : Math.min(api.celular?.resolucao ?? 2, nativeDpr) * (S.fx?.escala || 1);
     if (S.sujo || (api.celular && S.render.getPixelRatio() !== r)) {
       S.sujo = false;
       if (
@@ -1007,7 +1034,7 @@ function bindControls() {
 }
 // Update the night sky, window glow, and streetlights.
 export function anoitece(v, doCiclo) {
-  if (!doCiclo) S.fx?.noite?.(v);
+  if (!doCiclo && !S.fx?.mobileUi) S.fx?.noite?.(v);
   S.cena.background.set(v ? '#101c33' : '#bcd9e2');
   S.ceu.color.set(v ? '#7f97d6' : '#f7fbff');
   S.ceu.groundColor.set(v ? '#3b3f58' : '#d2c8b8');
@@ -1028,6 +1055,7 @@ export function anoitece(v, doCiclo) {
   acende(VIDROS[3], '#ffdf9e');
   acende('#d9dcdc', '#fff0c8');
   S.noite = v;
+  if (!doCiclo && S.fx?.mobileUi) S.fx.noite(v);
   S.sujo = true;
 }
 /* ---------- Game ---------- */

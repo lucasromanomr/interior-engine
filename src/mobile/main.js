@@ -28,6 +28,32 @@ function menuSwitch(id, label, onChange) {
 let controls;
 let actionKey = '';
 let placeKey = '';
+let enableMobileVisuals;
+let visualRequest = 0;
+
+async function restoreVisuals() {
+  let saved = false;
+  try {
+    const preferences = JSON.parse(localStorage.getItem('bairro-visual-v1'));
+    saved = Boolean(
+      preferences &&
+      typeof preferences === 'object' &&
+      ['predef', 'nivel', 'ciclo', 'movel', 'fps'].some((key) => Object.hasOwn(preferences, key)),
+    );
+  } catch {}
+  if (!saved) {
+    const url = new URLSearchParams(location.search);
+    if (!['qualidade', 'visual', 'hora', 'chuva'].some((key) => url.has(key))) return;
+    const { hasPreset, readNumber } = await import('../rendering/effects/quality.js');
+    const override =
+      hasPreset(url.get('qualidade')?.toLowerCase()) ||
+      readNumber(url.get('visual'), 0, 2, null) !== null ||
+      readNumber(url.get('hora'), 0, 24, null) !== null ||
+      readNumber(url.get('chuva'), 0, 1, null) !== null;
+    if (!override) return;
+  }
+  if (!loadFailed) await enableMobileVisuals();
+}
 
 // These names are shared with the game session and the original mobile entry point.
 const celular = {
@@ -38,6 +64,34 @@ const celular = {
     byId('jtela')?.remove();
 
     const menu = element('div', { id: 'jmenu', hidden: true, ariaLabel: 'Opções do jogo' });
+    const visualStatus = element('p', { id: 'jvisual-status', role: 'status' });
+    const visual = element('button', {
+      id: 'fxabre',
+      type: 'button',
+      textContent: 'Visual',
+      ariaExpanded: 'false',
+      onclick: async () => {
+        if (loadFailed || menu.hidden || visual.ariaBusy === 'true') return;
+        const request = ++visualRequest;
+        visual.ariaBusy = 'true';
+        visualStatus.textContent = 'Carregando opções de visual…';
+        try {
+          const effects = await enableMobileVisuals();
+          if (loadFailed || request !== visualRequest || menu.hidden) return;
+          const panel = effects?.visualPanel;
+          if (!panel) throw new Error('The mobile visual panel did not initialize.');
+          celular.fecha();
+          panel.setOpen(true, false);
+        } catch (error) {
+          console.error('Mobile visuals', error);
+          if (request === visualRequest && !menu.hidden)
+            visualStatus.textContent = 'O Visual não abriu. Toque em Visual para tentar de novo.';
+        } finally {
+          if (request === visualRequest) visual.ariaBusy = 'false';
+        }
+      },
+    });
+    visual.setAttribute('aria-controls', 'fxpainel');
     const night = menuSwitch('mnoite', 'Noite', () => {
       controls.noite();
       celular.estado();
@@ -69,6 +123,8 @@ const celular = {
       night,
       sound,
       light,
+      visual,
+      visualStatus,
       element(
         'ul',
         {},
@@ -101,7 +157,10 @@ const celular = {
       'bgira',
       'Girar a vista',
       '<path d="M19.5 12a7.5 7.5 0 1 1-2.6-5.7"/><path d="M19.8 3.2v4.2h-4.2"/>',
-      () => controls.gira(),
+      () => {
+        celular.fecha();
+        controls.gira();
+      },
     );
     byId('qarea').append(
       element(
@@ -156,9 +215,18 @@ const celular = {
     const menu = byId('jmenu');
     if (!menu) return false;
     const wasOpen = !menu.hidden;
+    const hadFocus = menu.contains(document.activeElement);
+    if (wasOpen) {
+      visualRequest++;
+      byId('fxabre').ariaBusy = 'false';
+      byId('jvisual-status').textContent = '';
+    }
     menu.hidden = true;
     byId('babre').ariaExpanded = 'false';
-    return controls.fechaPainel() || wasOpen;
+    if (hadFocus) byId('qcena').focus({ preventScroll: true });
+    const visualOpen = byId('fxpainel')?.hidden === false;
+    if (visualOpen) window.fx?.visualPanel?.setOpen(false, false);
+    return controls.fechaPainel() || wasOpen || visualOpen;
   },
   tocou(gesture) {
     completeStep(gesture);
@@ -223,7 +291,7 @@ function adaptResolution() {
   const startingResolution = celular.resolucao;
 
   function sample(now) {
-    if (loadFailed) return;
+    if (loadFailed || window.fx?.visualPanel) return;
     const interval = now - lastFrame;
     lastFrame = now;
     if (document.hidden || interval >= 200) {
@@ -279,6 +347,7 @@ let loadFailed = false;
 function showError(message) {
   if (loadFailed) return;
   loadFailed = true;
+  celular.fecha();
   byId('quarteirao').inert = true;
   const loading = byId('abre');
   loading.hidden = false;
@@ -302,6 +371,7 @@ async function start() {
     adiantaPiso,
   };
   if (loadFailed) return;
+  enableMobileVisuals = cityBlock.enableMobileVisuals;
   await cityBlock.mostra(true, api, true);
   await showProgress(75, 'Preparando o personagem…');
   if (loadFailed) return;
@@ -317,9 +387,22 @@ async function start() {
   byId('qcena').focus({ preventScroll: true });
   startTutorial();
   adaptResolution();
+  restoreVisuals().catch((error) => console.error('Mobile visuals', error));
 }
 
 byId('denovo').onclick = () => window.location.reload();
+window.addEventListener('keydown', (event) => {
+  // The shared keyboard shortcut opens the map directly, bypassing the mobile map button.
+  if (
+    event.code === 'KeyB' &&
+    !event.repeat &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    (byId('jmenu')?.hidden === false || byId('fxpainel')?.hidden === false)
+  )
+    celular.fecha();
+});
 byId('qcena').addEventListener('webglcontextlost', (event) => {
   event.preventDefault();
   showError('O celular fechou o jogo para liberar memória.');

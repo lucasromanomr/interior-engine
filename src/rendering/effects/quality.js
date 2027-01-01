@@ -1,4 +1,4 @@
-const storageKey = 'editor-visual-v1';
+const storageKey = (standalone) => (standalone ? 'bairro-visual-v1' : 'editor-visual-v1');
 const byId = (id) => document.getElementById(id);
 
 export const presets = {
@@ -39,10 +39,10 @@ export function validateQuality(value, base) {
   return result;
 }
 
-export function readVisualPreferences(url, softwareRenderer) {
+export function readVisualPreferences(url, softwareRenderer, standalone = false) {
   let stored;
   try {
-    stored = JSON.parse(localStorage.getItem(storageKey));
+    stored = JSON.parse(localStorage.getItem(storageKey(standalone)));
   } catch {}
   if (!stored || typeof stored !== 'object') stored = {};
 
@@ -63,7 +63,8 @@ export function readVisualPreferences(url, softwareRenderer) {
 
   const requested = url.get('qualidade')?.toLowerCase();
   const legacy = readNumber(url.get('visual'), 0, 2, null);
-  let initialPreset = preferences.predef || (softwareRenderer ? 'desligada' : 'maxima');
+  let initialPreset =
+    preferences.predef || (standalone || softwareRenderer ? 'desligada' : 'maxima');
   if (hasPreset(requested)) initialPreset = requested;
   else if (legacy !== null) initialPreset = legacyPresets[legacy | 0];
   return { preferences, initialPreset };
@@ -96,19 +97,28 @@ function createGroup(label, ...children) {
 
 function createSwitch(id, label, action) {
   const button = createButton('', action, { id, className: 'fxc', role: 'switch' });
-  button.append(createElement('span', { textContent: label }), createElement('i'));
+  button.append(
+    createElement('span', { textContent: label }),
+    createElement('i', { ariaHidden: 'true' }),
+  );
   return button;
 }
 
+function displayTime(hour) {
+  const hours = String(Math.floor(hour)).padStart(2, '0');
+  const minutes = String(Math.floor((hour % 1) * 60)).padStart(2, '0');
+  return `${hours}:${minutes}`;
+}
+
 export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) {
-  const { S } = F;
+  const { S, mobileUi } = F;
   const fps = metrics.element;
   const options = [];
   const threeLevels = ['Baixa', 'Média', 'Alta'].map((label, index) => [label, index]);
 
   function save() {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(preferences));
+      localStorage.setItem(storageKey(Boolean(mobileUi)), JSON.stringify(preferences));
     } catch {}
   }
 
@@ -135,7 +145,7 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
   }
 
   const hour = createElement('input', { type: 'range', id: 'fxhora', min: 0, max: 24, step: 0.1 });
-  const clock = createElement('output', { id: 'fxrelogio' });
+  const clock = createElement('output', { id: 'fxrelogio', ariaHidden: 'true', ariaLive: 'off' });
   const cycle = createButton(
     'Tempo passa',
     () => {
@@ -202,7 +212,10 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
   );
   settings.ariaLabel = 'Opções de qualidade';
 
-  const open = createElement('button', { type: 'button', id: 'fxabre', textContent: 'Visual' });
+  const open = mobileUi
+    ? byId('fxabre')
+    : createElement('button', { type: 'button', id: 'fxabre', textContent: 'Visual' });
+  const close = createButton('Fechar', () => setOpen(false), { id: 'fxfecha' });
   const panel = createElement(
     'section',
     { id: 'fxpainel', hidden: true },
@@ -210,7 +223,7 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
       'div',
       { className: 'cab' },
       createElement('h2', { textContent: 'Visual' }),
-      createButton('Fechar', () => setPanelOpen(false), { id: 'fxfecha' }),
+      close,
     ),
     createElement('label', { htmlFor: 'fxhora' }, 'Hora do dia ', clock),
     hour,
@@ -229,15 +242,25 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
   open.setAttribute('aria-controls', 'fxpainel');
   open.ariaExpanded = 'false';
 
+  let lastNight;
   function updateWeather() {
-    if (document.activeElement !== hour) hour.value = F.hora;
-    const hours = String(Math.floor(F.hora)).padStart(2, '0');
-    const minutes = String(Math.floor((F.hora % 1) * 60)).padStart(2, '0');
-    clock.textContent = `${hours}:${minutes}`;
+    const time = displayTime(F.hora);
+    if (document.activeElement !== hour) {
+      hour.value = F.hora;
+      hour.setAttribute('aria-valuetext', time);
+    }
+    clock.textContent = time;
     cycle.ariaPressed = String(F.ciclo);
     rain.ariaPressed = String(F.chuva > 0);
-    const night = byId('jnoite');
-    if (night) night.textContent = S.noite ? 'Dia' : 'Noite';
+    if (mobileUi) {
+      if (lastNight !== S.noite) {
+        lastNight = S.noite;
+        mobileUi.estado?.();
+      }
+    } else {
+      const night = byId('jnoite');
+      if (night) night.textContent = S.noite ? 'Dia' : 'Noite';
+    }
   }
 
   function updateQuality() {
@@ -252,17 +275,27 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
     fps.hidden = !preferences.fps;
   }
 
-  function setPanelOpen(visible, keyboard) {
-    const hadFocus = panel.contains(document.activeElement);
+  function setOpen(visible, keyboard = false) {
+    const restoreFocus = panel.contains(document.activeElement) || (mobileUi && !panel.hidden);
     panel.hidden = !visible;
     open.ariaExpanded = String(visible);
-    if (visible && keyboard) hour.focus();
-    else if (!visible && hadFocus) (S.jogo ? S.canvas : open).focus({ preventScroll: true });
+    if (visible) {
+      if (mobileUi) close.focus({ preventScroll: true });
+      else if (keyboard) hour.focus();
+    } else if (restoreFocus) {
+      const target = mobileUi ? byId('babre') : S.jogo ? S.canvas : open;
+      target.focus({ preventScroll: true });
+    }
   }
 
   open.onclick = (event) => {
-    setPanelOpen(panel.hidden, !event.detail);
-    if (event.detail) open.blur();
+    if (mobileUi) {
+      mobileUi.fecha();
+      setOpen(true);
+    } else {
+      setOpen(panel.hidden, !event.detail);
+      if (event.detail) open.blur();
+    }
   };
   let draggingHour = false;
   hour.onpointerdown = () => {
@@ -270,6 +303,7 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
   };
   hour.oninput = () => {
     F.hora = +hour.value % 24;
+    hour.setAttribute('aria-valuetext', displayTime(F.hora));
     updateWeather();
   };
   hour.onchange = () => {
@@ -277,9 +311,14 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
     draggingHour = false;
   };
 
-  // Keep Space and Enter for the panel. Forward letter keys from the hour slider to the game.
+  // Keep mobile panel input local. Desktop forwards letters from the slider to the game.
   panel.onkeydown = open.onkeydown = (event) => {
-    if (event.code === 'Space' || event.code === 'Enter') event.stopPropagation();
+    if (
+      (mobileUi && event.currentTarget === panel) ||
+      event.code === 'Space' ||
+      event.code === 'Enter'
+    )
+      event.stopPropagation();
     else if (
       event.target === hour &&
       /^Key/.test(event.code) &&
@@ -299,12 +338,12 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
     (event) => {
       if (event.key === 'Escape' && !panel.hidden && !byId('quarteirao').hidden) {
         event.stopImmediatePropagation();
-        setPanelOpen(false);
+        setOpen(false);
       }
     },
     true,
   );
-  document.querySelector('#quarteirao .qcam').append(open);
+  if (!mobileUi) document.querySelector('#quarteirao .qcam').append(open);
   byId('qarea').append(panel, fps);
-  return { updateWeather, updateQuality };
+  return { updateWeather, updateQuality, setOpen };
 }

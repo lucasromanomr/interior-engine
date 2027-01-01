@@ -222,10 +222,10 @@ export function cria(F) {
       ? (cam.top - cam.bottom) / cam.zoom / Math.max(1, S.canvas.clientHeight)
       : 0;
     if (D) {
-      if (quality < 2 || !D.aberto) return null;
+      if (quality < 2 || !D.aberto || !D.caixa || !Number.isFinite(D.h)) return null;
       const y = D.h + (D.k ? 0.02 : 0.13),
         a = emptyBounds(),
-        [x0, y0, x1, y1] = D.buildingBox;
+        [x0, y0, x1, y1] = D.caixa;
       if (J && !orthographic) {
         const p = J.pos;
         projectRectangle(
