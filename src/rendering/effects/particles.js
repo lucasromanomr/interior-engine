@@ -4,6 +4,9 @@
 const MAX = 420,
   COLS = 4,
   ROWS = 3; // Atlas with eight smoke frames, a soft dot, and a droplet.
+const WIND_HISTORY_LENGTH = 24,
+  PARTICLE_DENSITY = [1 / 3, 0.6, 1],
+  EMITTER_DELAY = [2.4, 1.5, 1];
 
 // The cloud grows, spreads, and dissipates over eight frames.
 function atlas(T) {
@@ -100,6 +103,9 @@ export function cria(F) {
     pCentro = { value: new T.Vector3(0, -99, 0) },
     pOuro = { value: 0 },
     pLume = { value: 0 },
+    pDustDrift = { value: new T.Vector2() },
+    pWindTravel = { value: new T.Vector2() },
+    pWindHistory = { value: new Float32Array(WIND_HISTORY_LENGTH * 2) },
     randomBetween = (a = 0, b = 1) => a + Math.random() * (b - a);
   const quad = () => {
     const g = new T.InstancedBufferGeometry();
@@ -114,7 +120,7 @@ export function cria(F) {
     return g;
   };
   // Use p-prefixed names to avoid redeclaring fog uniforms. Output is premultiplied. vAditivo = 1 makes it additive.
-  const VERT = `uniform float pTempo, pNoite, pChuva, pOuro, pLume; uniform vec2 pVento; uniform vec3 pCentro, pLuz; varying vec2 vUvP; varying vec4 vCorP; varying float vAditivo; varying float vAlto; varying float vFaixa;
+  const VERT = `uniform float pTempo, pNoite, pChuva, pOuro, pLume; uniform vec3 pCentro, pLuz; varying vec2 vUvP; varying vec4 vCorP; varying float vAditivo; varying float vAlto; varying float vFaixa;
     #include <common>
     #include <fog_pars_vertex>
     vec3 direita() { return vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]); } vec3 acima() { return vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]); }`;
@@ -140,7 +146,9 @@ export function cria(F) {
         pTempo: u.uTempo,
         pNoite: u.uNoite,
         pChuva: u.uChuva,
-        pVento: u.uVento,
+        pDustDrift,
+        pWindTravel,
+        pWindHistory,
         pMapa: { value: tex },
         pLuz,
         pCentro,
@@ -183,7 +191,7 @@ export function cria(F) {
   ]);
   const dust = createMesh(
     dustGeometry,
-    `attribute vec4 aS; void main() { vec3 cx = vec3(13., 3.6, 13.), d = vec3(pVento.x * .05, .012, pVento.y * .05) * pTempo; vec3 q = aS.xyz * cx + d + vec3(sin(pTempo * .23 + aS.w * 40.), sin(pTempo * .31 + aS.x * 40.) * .5, cos(pTempo * .19 + aS.y * 40.)) * .3;
+    `attribute vec4 aS; uniform vec2 pDustDrift; void main() { vec3 cx = vec3(13., 3.6, 13.), d = vec3(pDustDrift.x, .012 * pTempo, pDustDrift.y); vec3 q = aS.xyz * cx + d + vec3(sin(pTempo * .23 + aS.w * 40.), sin(pTempo * .31 + aS.x * 40.) * .5, cos(pTempo * .19 + aS.y * 40.)) * .3;
     vec3 r = mod(q - pCentro, cx); vec3 p = pCentro + vec3(r.x - cx.x * .5, r.y + .1, r.z - cx.z * .5); float borda = smoothstep(.5, .3, length(r.xz / cx.xz - .5)) * smoothstep(0., .2, r.y / cx.y) * smoothstep(1., .7, r.y / cx.y);
     float pisca = .35 + .65 * pow(.5 + .5 * sin(pTempo * (.5 + aS.w) + aS.z * 60.), 3.); vCorP = vec4(mix(vec3(1.5, 1.25, .9), vec3(1.6, 1.15, .6), pOuro), borda * pisca * pLume * .6); vAditivo = 1.; vUvP = position.xy * 2.;
     vec3 transformed = p + (direita() * position.x + acima() * position.y) * mix(.022, .05, aS.w * aS.w); ${VERTEX_OUTPUT} }`,
@@ -216,8 +224,19 @@ export function cria(F) {
   });
   const leaves = createMesh(
     leafGeometry,
-    `attribute vec4 aA, aT; void main() { float vida = 13. + aT.w * 9., c = pTempo / vida + aA.w * 7., n = floor(c), f = fract(c); float s = fract(sin(n * 12.98 + aA.w * 78.2) * 4375.5); float cai = clamp(f / .62, 0., 1.), solta = 1. - step(1., cai), h = mix(aA.y, ${(PISO + 0.1).toFixed(2)}, cai); float t = cai * vida * .62;
-    vec2 v = vec2(dot(pVento, modelMatrix[0].xz), dot(pVento, modelMatrix[2].xz)) * (.35 + .4 * s) * t + vec2(sin(t * 1.7 + s * 6.), cos(t * 1.4 + s * 9.)) * .45 * smoothstep(0., .15, cai); vec3 p = vec3(aA.x + v.x, h + sin(t * 3.4) * .1 * solta + .01, aA.z + v.y);
+    `attribute vec4 aA, aT;
+    uniform vec2 pWindTravel, pWindHistory[${WIND_HISTORY_LENGTH}];
+    vec2 windTravelAt(float time) {
+      int second = int(floor(time)), current = int(floor(pTempo));
+      int slot = (second + ${WIND_HISTORY_LENGTH}) % ${WIND_HISTORY_LENGTH};
+      vec2 start = pWindHistory[slot];
+      if (second == current) return mix(start, pWindTravel, fract(time) / max(fract(pTempo), .00001));
+      return mix(start, pWindHistory[(slot + 1) % ${WIND_HISTORY_LENGTH}], fract(time));
+    }
+    void main() { float vida = 13. + aT.w * 9., c = pTempo / vida + aA.w * 7., n = floor(c), f = fract(c); float s = fract(sin(n * 12.98 + aA.w * 78.2) * 4375.5); float cai = clamp(f / .62, 0., 1.), solta = 1. - step(1., cai), h = mix(aA.y, ${(PISO + 0.1).toFixed(2)}, cai); float t = cai * vida * .62;
+    float start = pTempo - f * vida;
+    vec2 drift = windTravelAt(min(pTempo, start + t)) - windTravelAt(start);
+    vec2 v = drift * (.35 + .4 * s) + vec2(sin(t * 1.7 + s * 6.), cos(t * 1.4 + s * 9.)) * .45 * smoothstep(0., .15, cai); vec3 p = vec3(aA.x + v.x, h + sin(t * 3.4) * .1 * solta + .01, aA.z + v.y);
     float g = t * (1.6 + s * 2.) + s * 6., b = (sin(t * 2.6 + s * 5.) * 1.1 + .3) * smoothstep(1., .93, cai); vec3 e1 = vec3(cos(g), 0., sin(g)), e2 = vec3(-sin(g) * cos(b), sin(b), cos(g) * cos(b)); float tam = .13 * (.7 + .5 * aT.w) * smoothstep(0., .04, f) * smoothstep(1., .9, f);
     vUvP = position.xy * 2.; vAditivo = 0.; vCorP = vec4(aT.rgb * pLuz * (.75 + .35 * abs(cos(b))), 1.); vec3 transformed = (modelMatrix * vec4(p + (e1 * position.x + e2 * position.y) * tam, 1.)).xyz; ${VERTEX_OUTPUT} }`,
     'float w = (1. - vUvP.y * vUvP.y) * (.62 - .16 * vUvP.y); c.a = smoothstep(0., .1, w - abs(vUvP.x)); c.rgb *= .82 + .3 * smoothstep(.02, .12, abs(vUvP.x));',
@@ -296,7 +315,39 @@ export function cria(F) {
     limit = MAX,
     nearby = true;
   const eventPosition = new T.Vector3(),
-    wind = new T.Vector2();
+    wind = new T.Vector2(),
+    poolAttributes = [positionAttribute, colorAttribute, extraAttribute];
+  let lastWindTime;
+  // Sample cumulative wind once a second, covering the entire lifetime of each leaf.
+  // A grounded leaf keeps the displacement it reached at the end of its fall.
+  const writeWindSample = (second, x, z) => {
+    const i = ((second + WIND_HISTORY_LENGTH) % WIND_HISTORY_LENGTH) * 2;
+    pWindHistory.value[i] = x;
+    pWindHistory.value[i + 1] = z;
+  };
+  function advectParticles(time, vx, vz) {
+    const travel = pWindTravel.value,
+      drift = pDustDrift.value,
+      second = Math.floor(time);
+    if (lastWindTime === undefined) {
+      for (let i = second - WIND_HISTORY_LENGTH + 1; i <= second; i++) {
+        writeWindSample(i, wind.x * (i - time), wind.y * (i - time));
+      }
+      lastWindTime = time;
+      return;
+    }
+    const dt = time - lastWindTime;
+    if (second > Math.floor(lastWindTime)) {
+      // The frame step is capped below a second, so only one sample can cross.
+      const crossing = second - lastWindTime;
+      writeWindSample(second, travel.x + wind.x * crossing, travel.y + wind.y * crossing);
+    }
+    travel.x += wind.x * dt;
+    travel.y += wind.y * dt;
+    drift.x = (drift.x + vx * dt * 0.05) % 13;
+    drift.y = (drift.y + vz * dt * 0.05) % 13;
+    lastWindTime = time;
+  }
   /* In city-block axes. */ const spawn = (o, x, y, z) => {
     const p = P[(cursor = (cursor + 1) % limit)];
     Object.assign(p, D, o);
@@ -409,10 +460,11 @@ export function cria(F) {
     }
   };
 
-  let q = 2;
-  const updateCounts = (n) => {
-    q = n < 2 ? 0 : (F.q?.vida ?? 2);
-    const k = [1 / 3, 0.6, 1][q];
+  let q = -1;
+  const updateCounts = (quality) => {
+    if (q === quality) return;
+    q = quality;
+    const k = PARTICLE_DENSITY[q];
     dustGeometry.instanceCount = DUST_COUNT * k;
     leafGeometry.instanceCount = LEAF_COUNT * k;
     fireflyGeometry.instanceCount = FIREFLY_COUNT * k;
@@ -423,7 +475,7 @@ export function cria(F) {
   return {
     nivel(n) {
       particleGroup.visible = n > 0;
-      updateCounts(n || 1);
+      updateCounts(n < 2 ? 0 : (F.q?.vida ?? 2));
     },
     passo(dt) {
       const J = F.jogo(),
@@ -436,6 +488,7 @@ export function cria(F) {
       const M = S.mundo.matrixWorld.elements,
         { x: vx, y: vy } = u.uVento.value;
       wind.set(vx * M[0] + vy * M[2], vx * M[8] + vy * M[10]);
+      advectParticles(u.uTempo.value, vx, vy);
       fireflies.visible = night > 0.5;
       leaves.visible = !S.dentro || !!J;
       const light = pLuz.value.setRGB(0, 0, 0);
@@ -452,7 +505,7 @@ export function cria(F) {
       if (!highView && nearby)
         for (const b of emitters)
           if ((b.delay -= dt) < 0) {
-            b.delay = (b.isManhole ? 0.5 : 0.36) * randomBetween(0.7, 1.3) * [2.4, 1.5, 1][q];
+            b.delay = (b.isManhole ? 0.5 : 0.36) * randomBetween(0.7, 1.3) * EMITTER_DELAY[q];
             emit(b);
           }
       let n = 0;
@@ -499,7 +552,7 @@ export function cria(F) {
       poolGeometry.instanceCount = n;
       poolMesh.visible = n > 0;
       if (n)
-        for (const a of [positionAttribute, colorAttribute, extraAttribute]) {
+        for (const a of poolAttributes) {
           a.clearUpdateRanges();
           a.addUpdateRange(0, n * 4);
           a.needsUpdate = true;

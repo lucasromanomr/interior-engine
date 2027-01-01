@@ -160,7 +160,14 @@ function addFaceDimensions(geo, isWindow) {
 
 const PARS = `
 uniform sampler2D uRuido; uniform float uTempo, uNoite, uChuva, uMolhado; uniform vec3 uCeuCor, uNevoaCor;
+uniform float uSurfaceRelief, uStainedGlass;
 varying vec4 vQ; varying vec3 vMp, vMn;
+#if FAM==6
+vec3 mLeadCoverage(vec3 distanceToLead, vec3 footprint){
+  const float width=.019;
+  return clamp((.5*(width+footprint)-distanceToLead)/footprint,vec3(0.),min(vec3(1.),width/footprint));
+}
+#endif
 float mh(vec2 p){ vec3 q=fract(vec3(p.xyx)*vec3(.1031,.1030,.0973)); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
 vec3 mCeu(vec3 r){ vec3 c=mix(uNevoaCor,uCeuCor,smoothstep(0.,.7,r.y)); c=mix(uNevoaCor*vec3(.42,.43,.45),c,smoothstep(-.75,.15,r.y)); 
 #ifdef USE_ENVMAP
@@ -205,6 +212,43 @@ const MATERIAL_FRAGMENT_BODY = `
   float fr=min(.6,.07+.8*pow(1.-nv,3.)); vec3 r=reflect(V,N); float nuvem=texture2D(uRuido,r.xy*.23+r.zz*.11+vMp.xy*.004).g;
   totalEmissiveRadiance=(sala*brilho*2.1+.09)*cl*luz+mVolta(r,mCeu(r+vec3(0.,(nuvem-.5)*.7,0.)),.6)*fr*(1.-.5*luz);
   c=mix(sala*.62*exp(-hit.z*.3),diffuseColor.rgb,.22)*(1.-fr); c*=.72+.28*smoothstep(0.,.22,min(h-vQ.y,min(vQ.x,w-vQ.x))); rug=.14; poro=0.;
+  bool strongGlass=uStainedGlass>1.5;
+  vec2 faceDx=vec2(0.), faceDy=vec2(0.);
+  if(strongGlass){
+    faceDx=dFdx(vQ.xy);
+    faceDy=dFdy(vQ.xy);
+  }
+  if(uStainedGlass>.5&&quad&&emPe>.8&&min(w,h)>.24&&px<.16){
+    // Tint the opaque window shading so stained glass stays in the opaque pass.
+    vec2 size=vec2(w,h), cell=size/clamp(floor(size/.4+.5),2.,8.);
+    vec2 panel=(vQ.xy-size*.5)/cell, lattice=.5*vec2(panel.x+panel.y,panel.x-panel.y)+.5;
+    vec2 edge=min(fract(lattice),1.-fract(lattice)), border=min(vQ.xy,size-vQ.xy);
+    float latticeToMeters=2./length(1./cell);
+    float borderDistance=abs(min(border.x,border.y)-.065);
+    float fade=1.-smoothstep(.045,.16,px);
+    float lead;
+    if(strongGlass){
+      // Project the screen footprint onto each seam before wrapping the lattice.
+      vec2 dx=faceDx/cell, dy=faceDy/cell;
+      vec2 latticeFootprint=.5*(abs(vec2(dx.x+dx.y,dx.x-dx.y))+abs(vec2(dy.x+dy.y,dy.x-dy.y)));
+      vec2 borderFootprint=abs(faceDx)+abs(faceDy);
+      float borderWidth=border.x<border.y?borderFootprint.x:borderFootprint.y;
+      vec3 coverage=mLeadCoverage(vec3(edge*latticeToMeters,borderDistance),
+        max(vec3(latticeFootprint*latticeToMeters,borderWidth),vec3(.005)));
+      lead=max(max(coverage.x,coverage.y),coverage.z);
+      fade*=1.-smoothstep(.25,.75,max(latticeFootprint.x,latticeFootprint.y));
+    } else {
+      float seam=min(2.*min(edge.x,edge.y)/length(1./cell),borderDistance);
+      lead=1.-smoothstep(.007,.012+.25*px,seam);
+    }
+    float tone=mh(floor(lattice)+vec2(id,s3*19.));
+    vec3 pigment=tone<.24?vec3(.64,.33,.10):tone<.48?vec3(.10,.38,.32):tone<.66?vec3(.13,.27,.51):vec3(.53,.53,.40);
+    float tint=(strongGlass?.88:.44)*fade*(1.-fr);
+    float leadWeight=(lead*fade)*(strongGlass?.93:.58);
+    c=mix(mix(c,pigment*(.62+.45*g),tint),vec3(.06,.055,.05),leadWeight);
+    totalEmissiveRadiance*=mix(mix(vec3(1.),sqrt(pigment)*1.45,tint),vec3(.28),leadWeight);
+    rug=mix(rug,.48,leadWeight);
+  }
 #elif FAM==9
   float fr=min(.55,.09+.8*pow(1.-nv,3.)); vec3 r=reflect(V,N); totalEmissiveRadiance+=mVolta(r,mCeu(r),1.2)*fr; c*=1.-fr*.5; rug=.12; poro=0.;
 #elif FAM==8
@@ -253,6 +297,16 @@ const MATERIAL_FRAGMENT_BODY = `
 #if FAM!=6
   c*=mix(1.,.66+.34*smoothstep(-.05,.5,chao),clamp(emPe*2.-1.,0.,1.)*step(-.2,chao)); if(N.y<-.5) c*=.8;       // Ground contact and downward-facing surfaces.
 #endif
+#if FAM!=6&&FAM!=7&&FAM!=8&&FAM!=9
+  float reliefRoughness=0.;
+  if(uSurfaceRelief<.5) nt=vec2(0.);
+  else if(uSurfaceRelief>1.5){
+    nt*=1.+.85*(1.-smoothstep(.055,.22,px));
+    // Three's geometryRoughness sees the unperturbed normal. Measure the procedural slope before rain ripples.
+    vec2 dx=dFdx(nt), dy=dFdy(nt);
+    reliefRoughness=.08*smoothstep(.0004,.04,max(dot(dx,dx),dot(dy,dy)));
+  }
+#endif
   // Rain darkens porous surfaces, smooths them, and pools on flat surfaces.
   if(uMolhado>.001){
     float mo=uMolhado*(deitado?1.:.7), poca=0.; vec3 Nn=N;
@@ -262,13 +316,20 @@ const MATERIAL_FRAGMENT_BODY = `
     c*=1.-mo*poro-poca*.22; rug=mix(rug,mix(rug*.5,.17,poca),mo);
     float f=(.03+.75*pow(1.-clamp(-dot(Nn,V),0.,1.),3.))*(poca*1.6+(poro>0.?.22:0.)*mo*(deitado?1.:.35)); vec3 r=reflect(V,Nn), rc=mCeu(r)*1.5;
 #if defined(TEM_REFLEXO)&&FAM!=7
-    if(refPlano.y==2.&&N.y>.9){ vec4 q=refLe(vMp,reflect(V,normalize(mix(N,Nn,.4))),mix(.2,.012,poca)); rc=mix(rc,q.rgb,q.a); refPeso=q.a*poca; }
+    if(refPlanoMolhado.y==2.&&N.y>.9){ vec4 q=refLeMolhado(vMp,reflect(V,normalize(mix(N,Nn,.4))),mix(.2,.012,poca)); rc=mix(rc,q.rgb,q.a); refPeso=q.a*poca; }
 #endif
     totalEmissiveRadiance+=rc*f;
   }
+#if FAM!=6&&FAM!=7&&FAM!=8&&FAM!=9
+  rug+=reliefRoughness*(1.-uMolhado);
+#endif
   diffuseColor.rgb=max(c,0.); roughnessFactor=clamp(rug,.05,1.); metalnessFactor=met;
 #if NIV<1
+#if FAM!=6&&FAM!=7&&FAM!=8&&FAM!=9
+  if(uSurfaceRelief<1.5) nt=vec2(0.);
+#else
   nt*=0.;
+#endif
 #endif
   normal=normalize((viewMatrix*vec4(N+eT*nt.x+eB*nt.y,0.)).xyz)*(dot(normal,(viewMatrix*vec4(N,0.)).xyz)<0.?-1.:1.);
 }
@@ -1055,9 +1116,13 @@ export function cria(F) {
     familyByColor = new Map(),
     patchedMaterials = new Set(),
     uRuido = { value: buildNoiseTexture() },
+    uSurfaceRelief = { value: F.q?.relief ?? 1 },
+    uStainedGlass = { value: F.q?.stainedGlass ?? 0 },
     compileFamily = [],
     chave = [],
-    niv = () => (F.nivel > 1 ? (F.q?.pos ?? 2) : 0);
+    niv = () => (F.nivel > 1 ? (F.q?.pos ?? 2) : 0),
+    shaderLevel = () => (F.nivel ? niv() : -1);
+  let previousShaderLevel = shaderLevel();
   let skinUpdateDelay = 0; // Shader detail follows post-processing quality, which also has a per-pixel cost.
   for (const [f, l] of MATERIAL_FAMILIES) for (const c of l.split(' ')) familyByColor.set(c, f);
   for (const l of Q.lotes) if (!familyByColor.has(l.cor)) familyByColor.set(l.cor, SIDEWALK);
@@ -1082,6 +1147,8 @@ export function cria(F) {
       F.injeta(s);
       if (!F.nivel) return;
       s.uniforms.uRuido = uRuido;
+      s.uniforms.uSurfaceRelief = uSurfaceRelief;
+      s.uniforms.uStainedGlass = uStainedGlass;
       s.vertexShader = s.vertexShader
         .replace(
           '#include <common>',
@@ -1100,10 +1167,10 @@ export function cria(F) {
             '#include <emissivemap_fragment>' + MATERIAL_FRAGMENT_BODY,
           );
     };
-    // Track clipped clones as well so a quality change recompiles them.
+    // Track clipped clones and batch materials for changes to the shader variant.
     chave[f] ||= function () {
       patchedMaterials.add(this);
-      return 'mat' + f + 'n' + (F.nivel && niv());
+      return 'mat' + f + 'n' + shaderLevel();
     };
     m.onBeforeCompile = compileFamily[f];
     m.customProgramCacheKey = chave[f];
@@ -1147,8 +1214,14 @@ export function cria(F) {
       funde.refez();
     },
     nivel(n) {
+      uSurfaceRelief.value = F.q?.relief ?? 1;
+      uStainedGlass.value = F.q?.stainedGlass ?? 0;
+      const level = shaderLevel(),
+        activationChanged = level < 0 !== previousShaderLevel < 0;
+      if (level === previousShaderLevel) return;
+      previousShaderLevel = level;
       for (const m of patchedMaterials) m.needsUpdate = true;
-      funde.nivel(n);
+      if (activationChanged) funde.nivel(n);
     },
     passo(dt) {
       funde.passo();

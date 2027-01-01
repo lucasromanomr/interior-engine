@@ -1,23 +1,25 @@
-// Reflections render one plane per frame (pool, wet ground, or glossy floor) using a mirrored camera at half resolution,
-// plus a small environment cube near the viewer for windows and cars. Materials sample both through uniforms.
-//   refLe(P, R, cone)   reflexo do plano no ponto P, na direção R; cone é a abertura do borrão (aspereza). O alfa diz o quanto vale.
-//   refVolta(P, R, lod, c)   o que não é plano: o cubo, com correção de caixa, no lugar da cor de céu c.
-//   refPeso             quanto do brilho do mapa de ambiente já foi trocado pelo reflexo neste ponto
-// Toggling reflections updates uniforms without recompiling shaders. refPlano holds height, mode (1 pool, 2 wet ground, 3 floor), and strength.
+// Update at most one mirrored plane per frame. Water and indoor floors share a target.
+// Plane uniforms hold world height, mode (1 water, 2 wet ground, 3 floor), and strength.
+// Plane samples return RGB and blend strength; cone controls the roughness blur.
 import * as T from 'three';
 
 const REFLECTION_SAMPLING = `\n#if defined( USE_FOG ) && ! defined( TEM_REFLEXO )
 #define TEM_REFLEXO
-uniform sampler2D refMapa; uniform mat4 refVP; uniform vec4 refArea, refTela; uniform vec3 refPlano; float refPeso = 0.;
+uniform sampler2D refMapa, refMapaChao; uniform mat4 refVP, refVPMolhado;
+uniform vec4 refArea, refTela, refAreaMolhado, refTelaMolhado;
+uniform vec3 refPlano, refPlanoMolhado;
+float refPeso = 0.; // Fraction of the environment contribution replaced by the reflection.
 // Alpha stores the reflected surface height, which determines distance for the sample position and blur.
-vec4 refLe( vec3 P, vec3 R, float cone ) {
-	R.y = max( R.y, .03 ); float y = P.y - refPlano.x; vec4 q = refVP * vec4( P + R * 1.5, 1. );
-	float a = textureLod( refMapa, clamp( q.xy / q.w, refArea.xy, refArea.zw ), 2. ).a, L = clamp( ( 5. / max( a, .02 ) - 5. - y ) / R.y, .02, 150. );
-	q = refVP * vec4( P + R * L, 1. ); vec2 u = q.xy / q.w; float px = refTela.z * cone * L / ( isOrthographic ? 1. : distance( P, cameraPosition ) + L ), lod = log2( max( 1., px ) ); vec3 c;
-	if ( lod < .6 ) c = textureLod( refMapa, clamp( u, refArea.xy, refArea.zw ), lod ).rgb;
-	else { c = vec3( 0. ); vec2 e = vec2( 0., px * 1.3 * refTela.y ); for ( int i = - 2; i <= 2; i ++ ) c += textureLod( refMapa, clamp( u + e * float( i ), refArea.xy, refArea.zw ), min( lod, 5. ) ).rgb * ( i == 0 ? .3 : abs( i ) == 1 ? .22 : .13 ); }
-	return vec4( c, refPlano.z );
+vec4 refAmostra( vec3 P, vec3 R, float cone, sampler2D mapa, mat4 vp, vec4 area, vec4 tela, vec3 plano ) {
+	R.y = max( R.y, .03 ); float y = P.y - plano.x; vec4 q = vp * vec4( P + R * 1.5, 1. );
+	float a = textureLod( mapa, clamp( q.xy / q.w, area.xy, area.zw ), 2. ).a, L = clamp( ( 5. / max( a, .02 ) - 5. - y ) / R.y, .02, 150. );
+	q = vp * vec4( P + R * L, 1. ); vec2 u = q.xy / q.w; float px = tela.z * cone * L / ( isOrthographic ? 1. : distance( P, cameraPosition ) + L ), lod = log2( max( 1., px ) ); vec3 c;
+	if ( lod < .6 ) c = textureLod( mapa, clamp( u, area.xy, area.zw ), lod ).rgb;
+	else { c = vec3( 0. ); vec2 e = vec2( 0., px * 1.3 * tela.y ); for ( int i = - 2; i <= 2; i ++ ) c += textureLod( mapa, clamp( u + e * float( i ), area.xy, area.zw ), min( lod, 5. ) ).rgb * ( i == 0 ? .3 : abs( i ) == 1 ? .22 : .13 ); }
+	return vec4( c, plano.z );
 }
+vec4 refLe( vec3 P, vec3 R, float cone ) { return refAmostra( P, R, cone, refMapa, refVP, refArea, refTela, refPlano ); }
+vec4 refLeMolhado( vec3 P, vec3 R, float cone ) { return refAmostra( P, R, cone, refMapaChao, refVPMolhado, refAreaMolhado, refTelaMolhado, refPlanoMolhado ); }
 // For box projection, intersect the ray with the surrounding facades and sample from the cube center. Two cubes allow a gradual blend.
 uniform samplerCube refCubo0, refCubo1; uniform vec3 refMeio[2], refCaixa[4]; uniform vec2 refCubo;      // Strength and blend between cubes.
 vec3 refDir( vec3 P, vec3 R, int i ) { vec3 m = max( ( refCaixa[ i * 2 ] - P ) / R, ( refCaixa[ i * 2 + 1 ] - P ) / R ); return P + R * max( 0., min( m.x, min( m.y, m.z ) ) ) - refMeio[ i ]; }
@@ -33,7 +35,7 @@ const GLOSSY_FLOOR = `
 	if ( refPlano.y > 2.5 && abs( vCeuP.y - refPlano.x ) < .03 ) {
 		vec3 refN = transformNormalByInverseViewMatrix( normal, viewMatrix ), refV = isOrthographic ? - vec3( viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2] ) : normalize( vCeuP - cameraPosition );
 		float refK = 1. - smoothstep( .3, .75, material.roughness );
-		if ( refN.y > .95 && refK > .01 ) { vec4 c = refLe( vCeuP, reflect( refV, vec3( 0., 1., 0. ) ), material.roughness * material.roughness * .5 ); refK *= ( .05 + .6 * pow( 1. - max( - refV.y, 0. ), 4. ) ) * c.a; reflectedLight.indirectSpecular += c.rgb * refK; reflectedLight.indirectDiffuse *= 1. - refK; }
+		if ( refN.y > .95 && refK > .01 ) { vec4 c = refAmostra( vCeuP, reflect( refV, vec3( 0., 1., 0. ) ), material.roughness * material.roughness * .5, refMapaChao, refVP, refArea, refTela, refPlano ); refK *= ( .05 + .6 * pow( 1. - max( - refV.y, 0. ), 4. ) ) * c.a; reflectedLight.indirectSpecular += c.rgb * refK; reflectedLight.indirectDiffuse *= 1. - refK; }
 	}
 	reflectedLight.indirectSpecular *= 1. - refPeso;
 #endif
@@ -49,24 +51,54 @@ export function cria(F) {
   const { S, u } = F,
     R = S.render,
     C = T.ShaderChunk,
-    gl = R.getContext();
+    gl = R.getContext(),
+    drawElements = gl.drawElements;
+  // The registry's KHR program collection renders with draw calls replaced by no-ops.
+  const collectingPrograms = () => gl.drawElements !== drawElements;
   if (C.ceuPronto === undefined) return {}; // The shader chunks use declarations from the sky module.
   if (!C.refPronto) {
     C.refPronto = ' ';
     C.fog_pars_fragment += REFLECTION_SAMPLING;
     C.lights_fragment_end += GLOSSY_FLOOR;
   }
-  const reflectionPlane = new T.Vector3(0, 0, 0),
-    area = new T.Vector4(0, 0, 1, 1),
-    screenBounds = new T.Vector4(),
-    VP = new T.Matrix4(),
-    refMapa = { value: null };
+  function createPlane(suffix) {
+    const plane = new T.Vector3(),
+      area = new T.Vector4(0, 0, 1, 1),
+      screenBounds = new T.Vector4(),
+      vp = new T.Matrix4(),
+      map = { value: null },
+      target = new T.WebGLRenderTarget(1, 1, {
+        type: T.HalfFloatType,
+        depthBuffer: false,
+        generateMipmaps: true,
+        minFilter: T.LinearMipmapLinearFilter,
+        magFilter: T.LinearFilter,
+      });
+    u['refVP' + suffix] = { value: vp };
+    u['refArea' + suffix] = { value: area };
+    u['refTela' + suffix] = { value: screenBounds };
+    u['refPlano' + suffix] = { value: plane };
+    return {
+      plane,
+      area,
+      screenBounds,
+      vp,
+      map,
+      target,
+      targetMode: 0,
+      camera: new T.Matrix4(),
+      last: 0,
+      frame: 0,
+      scale: 0,
+      surface: null,
+    };
+  }
+  const main = createPlane(''),
+    wet = createPlane('Molhado');
   Object.assign(u, {
-    refMapa,
-    refVP: { value: VP },
-    refArea: { value: area },
-    refTela: { value: screenBounds },
-    refPlano: { value: reflectionPlane },
+    refMapa: main.map,
+    // Streets and indoor floors are mutually exclusive. Standard materials use one planar sampler.
+    refMapaChao: { value: null },
     refCubo0: { value: null },
     refCubo1: { value: null },
     refMeio: { value: [0, 0].map(() => new T.Vector3()) },
@@ -79,13 +111,6 @@ export function cria(F) {
     generateMipmaps: false,
     minFilter: T.NearestFilter,
     magFilter: T.NearestFilter,
-  });
-  const reflectionTarget = new T.WebGLRenderTarget(1, 1, {
-    type: T.HalfFloatType,
-    depthBuffer: false,
-    generateMipmaps: true,
-    minFilter: T.LinearMipmapLinearFilter,
-    magFilter: T.LinearFilter,
   });
   const M = new T.ShaderMaterial({
     vertexShader:
@@ -124,7 +149,8 @@ export function cria(F) {
     bufferSize = new T.Vector2();
   // Clip a rectangle on the y plane to the view and accumulate the screen area fraction and bounds in a.
   const CLIP_PLANES = [
-    (p) => p[2] - 0.05,
+    (p) => p[2] + p[3],
+    (p) => p[2] - p[3],
     (p) => p[2] + p[0],
     (p) => p[2] - p[0],
     (p) => p[2] + p[1],
@@ -141,28 +167,37 @@ export function cria(F) {
         if (d >= 0) r.push(p);
         if (d >= 0 !== e >= 0) {
           const t = d / (d - e);
-          r.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t]);
+          r.push(p.map((value, axis) => value + (q[axis] - value) * t));
         }
       }
       l = r;
       if (l.length < 3) return;
     }
-    let s = 0;
+    let s = 0,
+      x0 = 1,
+      x1 = -1,
+      y0 = 1,
+      y1 = -1;
     l.forEach((p, i) => {
       const q = l[(i + 1) % l.length],
         x = p[0] / p[2],
         y = p[1] / p[2];
       s += (x * q[1]) / q[2] - (q[0] / q[2]) * y;
-      a.x0 = Math.min(a.x0, x);
-      a.x1 = Math.max(a.x1, x);
-      a.y0 = Math.min(a.y0, y);
-      a.y1 = Math.max(a.y1, y);
+      x0 = Math.min(x0, x);
+      x1 = Math.max(x1, x);
+      y0 = Math.min(y0, y);
+      y1 = Math.max(y1, y);
     });
+    if (Math.abs(s) < 1e-8) return;
+    a.x0 = Math.min(a.x0, x0);
+    a.x1 = Math.max(a.x1, x1);
+    a.y0 = Math.min(a.y0, y0);
+    a.y1 = Math.max(a.y1, y1);
     a.s += Math.abs(s) / 8;
   }
   const projectCorner = (x, y, z) => {
       v4.set(x, y, z, 1).applyMatrix4(m4);
-      return [v4.x, v4.y, v4.w];
+      return [v4.x, v4.y, v4.w, v4.z];
     },
     emptyBounds = () => ({ s: 0, x0: 1, x1: -1, y0: 1, y1: -1 });
   const projectRectangle = (x0, z0, x1, z1, y, a, localSpace) =>
@@ -175,7 +210,7 @@ export function cria(F) {
       ].map(([x, z]) => {
         if (localSpace) {
           v.set(x, y, z).applyMatrix4(S.mundo.matrixWorld);
-          return projectCorner(v.x, y, v.z);
+          return projectCorner(v.x, v.y, v.z);
         }
         return projectCorner(x, y, z);
       }),
@@ -186,86 +221,105 @@ export function cria(F) {
   let poolMesh = null,
     query = null,
     queryPending = false,
-    poolVisible = true;
+    poolVisible = true,
+    detachPoolQuery = null;
   function trackPoolVisibility() {
-    const m = F.grupo.children
-      .find((o) => o.name === 'agua')
-      ?.children.find((o) => o.name === 'agua-piscinas');
-    if (!m || m === poolMesh) return;
-    poolMesh = m;
+    const m = waterQuality
+      ? F.grupo.children
+          .find((o) => o.name === 'agua')
+          ?.children.find((o) => o.name === 'agua-piscinas')
+      : null;
+    if ((m || null) === poolMesh) return;
+    detachPoolQuery?.();
+    detachPoolQuery = null;
+    if (query) gl.deleteQuery(query);
+    query = null;
+    queryPending = false;
+    poolVisible = true;
+    poolMesh = m || null;
+    if (!m) return;
     query = gl.createQuery();
+    if (!query) return;
+    const before = m.onBeforeRender,
+      after = m.onAfterRender;
     let queryActive = false;
-    m.onBeforeRender = (r, c, cam) => {
-      if (cam !== S.cam || queryPending) return;
+    m.onBeforeRender = function (...args) {
+      before.apply(this, args);
+      if (args[2] !== S.cam || queryPending || queryActive || collectingPrograms()) return;
       gl.beginQuery(gl.ANY_SAMPLES_PASSED, query);
       queryActive = true;
     };
-    m.onAfterRender = () => {
+    m.onAfterRender = function (...args) {
       if (queryActive) {
         gl.endQuery(gl.ANY_SAMPLES_PASSED);
         queryActive = false;
         queryPending = true;
       }
+      after.apply(this, args);
+    };
+    detachPoolQuery = () => {
+      if (queryActive) gl.endQuery(gl.ANY_SAMPLES_PASSED);
+      m.onBeforeRender = before;
+      m.onAfterRender = after;
     };
   }
 
   const POOL_SURFACE_HEIGHT = 0.327,
     poolBounds = F.Q.piscinas.map(([a, b, c, d]) => [a, -d, c, -b]);
-  let quality = 0;
-  function selectPlane() {
-    const cam = S.cam,
-      D = S.dentro,
-      J = F.jogo(),
-      orthographic = !cam.isPerspectiveCamera;
-    m4.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
-    const mpp = orthographic
-      ? (cam.top - cam.bottom) / cam.zoom / Math.max(1, S.canvas.clientHeight)
-      : 0;
+  let waterQuality = 0,
+    wetQuality = 0,
+    cityQuality = 0,
+    floorEnabled = false;
+  const localEye = new T.Vector3();
+  function selectMainPlane(orthographic, mpp) {
+    const D = S.dentro;
     if (D) {
-      if (quality < 2 || !D.aberto || !D.caixa || !Number.isFinite(D.h)) return null;
+      if (!floorEnabled || !D.aberto || !D.caixa || !Number.isFinite(D.h)) return null;
       const y = D.h + (D.k ? 0.02 : 0.13),
         a = emptyBounds(),
-        [x0, y0, x1, y1] = D.caixa;
+        [x0, y0, x1, y1] = D.caixa,
+        J = F.jogo();
+      // The interior mesh is a direct scene child, so its bounds use the scene frame.
       if (J && !orthographic) {
         const p = J.pos;
-        projectRectangle(
-          Math.max(x0, p.x - 12),
-          Math.max(-y1, p.z - 12),
-          Math.min(x1, p.x + 12),
-          Math.min(-y0, p.z + 12),
-          y,
-          a,
-        );
+        const left = Math.max(x0, p.x - 12),
+          right = Math.min(x1, p.x + 12),
+          near = Math.max(-y1, p.z - 12),
+          far = Math.min(-y0, p.z + 12);
+        if (left < right && near < far) projectRectangle(left, near, right, far, y, a);
       } else projectRectangle(x0, -y1, x1, -y0, y, a);
-      return a.s > 0.01 ? { mode: 3, y, a } : null;
+      return a.s > 0.01 ? { mode: 3, y, a, surface: D.aberto } : null;
     }
-    const p = emptyBounds(),
-      e = cam.matrixWorld.elements;
-    if (poolVisible && poolMesh?.visible !== false && mpp < 0.075)
-      for (const q of poolBounds) {
-        if (!orthographic) {
-          S.mundo.worldToLocal(v.set(e[12], 0, e[14]));
-          if (
-            Math.hypot(Math.max(q[0] - v.x, 0, v.x - q[2]), Math.max(q[1] - v.z, 0, v.z - q[3])) >
-            28
-          )
-            continue;
-        }
-        projectRectangle(...q, POOL_SURFACE_HEIGHT, p, true);
+    if (!waterQuality || mpp >= 0.075) return null;
+    const a = emptyBounds(),
+      river = F.river;
+    if (poolVisible && poolMesh?.visible !== false) {
+      if (!orthographic) {
+        localEye.setFromMatrixPosition(S.cam.matrixWorld);
+        S.mundo.worldToLocal(localEye);
       }
-    const g = emptyBounds(),
-      mo = u.uMolhado.value;
-    if (quality > 1 && mo > 0.04 && mpp < 0.045) {
-      const r = orthographic ? 400 : 60,
-        x = orthographic ? 0 : e[12],
-        z = orthographic ? 0 : e[14];
-      projectRectangle(x - r, z - r, x + r, z + r, 0, g);
+      const { x, z } = localEye;
+      const range = waterQuality === 2 ? 36 : 28;
+      for (const q of poolBounds)
+        if (
+          orthographic ||
+          Math.hypot(Math.max(q[0] - x, 0, x - q[2]), Math.max(q[1] - z, 0, z - q[3])) <= range
+        )
+          projectRectangle(...q, POOL_SURFACE_HEIGHT, a, true);
     }
-    const np = p.s > 0.0012 ? p.s * 6 : 0,
-      ng = g.s * mo,
-      previous = reflectionPlane.y === 1 ? 1.4 : reflectionPlane.y === 2 ? 0.7 : 1;
-    if (!np && ng < 0.01) return null;
-    return np * previous > ng ? { mode: 1, y: POOL_SURFACE_HEIGHT, a: p } : { mode: 2, y: 0, a: g };
+    if (river?.mesh.parent && river.mesh.visible)
+      projectRectangle(...river.bounds, river.height, a, true);
+    return a.s > 0.0012 ? { mode: 1, y: POOL_SURFACE_HEIGHT, a, surface: S.bairro } : null;
+  }
+  function selectWetPlane(orthographic, mpp) {
+    if (!wetQuality || S.dentro || u.uMolhado.value <= 0.04 || mpp >= 0.045) return null;
+    const a = emptyBounds(),
+      e = S.cam.matrixWorld.elements,
+      r = orthographic ? 400 : 60,
+      x = orthographic ? 0 : e[12],
+      z = orthographic ? 0 : e[14];
+    projectRectangle(x - r, z - r, x + r, z + r, 0, a);
+    return a.s * u.uMolhado.value >= 0.01 ? { mode: 2, y: 0, a, surface: S.bairro } : null;
   }
 
   /* Rendering */
@@ -324,6 +378,7 @@ export function cria(F) {
     const J = F.jogo(),
       G = F.grupo.children;
     hide(S.marca);
+    hide(F.river?.mesh);
     if (J?.p) hide(J.p.fantasma);
     if (orthographic) hide(G.find((o) => o.name === 'ceu'));
     if (mode === 3) {
@@ -341,27 +396,57 @@ export function cria(F) {
     V = new T.Matrix4(),
     P = new T.Matrix4(),
     inv = new T.Matrix4(),
-    Cp = new T.Vector4(),
-    lastCameraMatrix = new T.Matrix4();
-  let W = 0,
-    H = 0,
-    frameIndex = 0,
-    lastPlaneRender = 0,
-    planeRendered = false;
-  function renderMirroredPlane(scene, { mode, y, a }) {
+    Cp = new T.Vector4();
+  function capture(scene, mode, orthographic, draw, player) {
+    const renderTarget = R.getRenderTarget(),
+      face = R.getActiveCubeFace(),
+      mip = R.getActiveMipmapLevel(),
+      sm = R.shadowMap.needsUpdate,
+      auto = scene.matrixWorldAutoUpdate,
+      autoClear = R.autoClear,
+      mainMode = main.plane.y,
+      wetMode = wet.plane.y,
+      mainTexture = main.map.value,
+      groundTexture = u.refMapaChao.value,
+      cube = u.refCubo.value,
+      cubeStrength = cube.x,
+      cube0 = u.refCubo0.value,
+      cube1 = u.refCubo1.value;
+    try {
+      hideExcluded(mode, orthographic);
+      hide(player);
+      R.shadowMap.needsUpdate = false;
+      scene.matrixWorldAutoUpdate = false;
+      R.autoClear = true;
+      main.plane.y = wet.plane.y = cube.x = 0;
+      main.map.value = u.refMapaChao.value = null;
+      u.refCubo0.value = u.refCubo1.value = null;
+      draw();
+    } finally {
+      main.plane.y = mainMode;
+      wet.plane.y = wetMode;
+      main.map.value = mainTexture;
+      u.refMapaChao.value = groundTexture;
+      cube.x = cubeStrength;
+      u.refCubo0.value = cube0;
+      u.refCubo1.value = cube1;
+      for (const o of hiddenObjects) o.visible = true;
+      hiddenObjects.length = 0;
+      R.shadowMap.needsUpdate = sm;
+      scene.matrixWorldAutoUpdate = auto;
+      R.autoClear = autoClear;
+      R.setRenderTarget(renderTarget, face, mip);
+    }
+  }
+  function renderMirroredPlane(scene, state, { mode, y, a }) {
+    const { target, area, screenBounds, vp, map, plane } = state;
     const cam = S.cam,
       orthographic = !cam.isPerspectiveCamera,
       c = cams[orthographic ? 0 : 1];
     R.getDrawingBufferSize(bufferSize);
     const k = Math.max(2, bufferSize.x / 1280),
-      w = Math.max(2, Math.ceil(bufferSize.x / k)),
-      h = Math.max(2, Math.ceil(bufferSize.y / k));
-    if (w !== W || h !== H) {
-      W = w;
-      H = h;
-      rawTarget.setSize(W, H);
-      reflectionTarget.setSize(W, H);
-    }
+      W = Math.max(2, Math.ceil(bufferSize.x / k)),
+      H = Math.max(2, Math.ceil(bufferSize.y / k));
     // Flip x on the mirrored camera to preserve face winding. refVP reverses the resulting image flip.
     E.set(1, 0, 0, 0, 0, -1, 0, 2 * y, 0, 0, 1, 0, 0, 0, 0, 1);
     c.matrixWorld.multiplyMatrices(E, cam.matrixWorld).scale(v.set(-1, 1, 1));
@@ -379,7 +464,7 @@ export function cria(F) {
       e[10] = -(f + n) / (f - n);
       e[14] = (-2 * f * n) / (f - n);
     }
-    VP.multiplyMatrices(
+    vp.multiplyMatrices(
       E.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1),
       P,
     ).multiply(V);
@@ -406,22 +491,13 @@ export function cria(F) {
     E.set(W / L, 0, 0, (W - X0 - X1) / L, 0, H / A, 0, (H - Y0 - Y1) / A, 0, 0, 1, 0, 0, 0, 0, 1);
     c.projectionMatrix.multiplyMatrices(E, P);
     c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
-    for (const t of [rawTarget, reflectionTarget]) {
+    for (const t of [rawTarget, target]) {
+      if (t.width !== W || t.height !== H) t.setSize(W, H);
       t.viewport.set(X0, Y0, L, A);
       t.scissor.set(X0, Y0, L, A);
       t.scissorTest = true;
     }
-    const renderTarget = R.getRenderTarget(),
-      sm = R.shadowMap.needsUpdate,
-      auto = scene.matrixWorldAutoUpdate,
-      autoClear = R.autoClear,
-      previousMode = reflectionPlane.y;
-    hideExcluded(mode, orthographic);
-    R.shadowMap.needsUpdate = false;
-    scene.matrixWorldAutoUpdate = false;
-    R.autoClear = true;
-    reflectionPlane.y = 0;
-    try {
+    capture(scene, mode, orthographic, () => {
       R.setRenderTarget(rawTarget);
       R.render(scene, c);
       const U = M.uniforms,
@@ -435,26 +511,18 @@ export function cria(F) {
         U.uCeu.value.copy(u.uNevoaCor.value).lerp(u.uCeuCor.value, t * t * (3 - 2 * t));
       }
       R.autoClear = false;
-      R.setRenderTarget(reflectionTarget);
+      R.setRenderTarget(target);
       R.render(resolveScene, resolveCamera);
-    } finally {
-      reflectionPlane.y = previousMode;
-      for (const o of hiddenObjects) o.visible = true;
-      hiddenObjects.length = 0;
-      R.shadowMap.needsUpdate = sm;
-      scene.matrixWorldAutoUpdate = auto;
-      R.autoClear = autoClear;
-      R.setRenderTarget(renderTarget);
-    }
+    });
     area.set((X0 + 1) / W, (Y0 + 1) / H, (X1 - 1) / W, (Y1 - 1) / H);
     screenBounds.set(1 / W, 1 / H, (cam.projectionMatrix.elements[5] * H) / 2, 0);
-    refMapa.value = reflectionTarget.texture;
-    reflectionPlane.x = y;
+    map.value = target.texture;
+    plane.x = y;
     return true;
   }
 
   /* Environment cube around the player */
-  // Render one face at a time after movement or lighting changes. Both uniforms point to the other cube while rendering to avoid WebGL feedback.
+  // Render one face at a time after movement or lighting changes, into the cube outside the current blend.
   const cubeTargets = [0, 1].map(
       () =>
         new T.WebGLCubeRenderTarget(256, {
@@ -481,7 +549,8 @@ export function cria(F) {
       .filter(Boolean);
   let face = -1,
     nextCube = 0,
-    cubeFrame = 0;
+    cubeFrame = 0,
+    cubeGame = null;
   // Find the nearest facades on all four sides.
   function measureEnvironment(p, a, b) {
     a.set(-40, 0, -40).add(p);
@@ -509,12 +578,18 @@ export function cria(F) {
   }
   function renderEnvironmentCube(scene) {
     const J = F.jogo(),
-      k = u.refCubo.value,
-      enabled = J && !S.dentro;
+      k = u.refCubo.value;
+    if (J !== cubeGame) {
+      clearCube();
+      cubeGame = J;
+    }
+    if (!J) return;
+    const enabled = !S.dentro;
     k.y = Math.min(1, k.y + dt * 1.6);
     if (!enabled || !u.refCubo1.value) k.x = Math.max(0, k.x - dt * 3);
     else k.x = Math.min(1, k.x + dt * 3);
     if (!enabled) {
+      if (face >= 0) foco.x = 1e9;
       face = -1;
       return;
     }
@@ -522,8 +597,8 @@ export function cria(F) {
       const now = [F.hora, u.uMolhado.value, u.uNoite.value];
       if (
         k.y < 1 ||
-        (Math.hypot(J.pos.x - foco.x, J.pos.z - foco.z) < 5 &&
-          now.every((x, i) => Math.abs(x - luzes[i]) < 0.12))
+        (Math.hypot(J.pos.x - foco.x, J.pos.z - foco.z) < (cityQuality === 2 ? 3 : 5) &&
+          now.every((x, i) => Math.abs(x - luzes[i]) < (cityQuality === 2 ? 0.08 : 0.12)))
       )
         return;
       foco.copy(J.pos);
@@ -532,36 +607,31 @@ export function cria(F) {
       });
       face = 0;
       u.refCubo0.value = u.refCubo1.value;
+      if (cubeCamera.coordinateSystem !== R.coordinateSystem) {
+        cubeCamera.position.set(0, 0, 0);
+        cubeCamera.updateMatrixWorld();
+        cubeCamera.coordinateSystem = R.coordinateSystem;
+        cubeCamera.updateCoordinateSystem();
+      }
       cubeCamera.position.copy(foco);
       cubeCamera.position.y += 2.4;
       cubeCamera.updateMatrixWorld();
       return;
     }
-    if (++cubeFrame % 3) return;
-    const renderTarget = R.getRenderTarget(),
-      sm = R.shadowMap.needsUpdate,
-      auto = scene.matrixWorldAutoUpdate,
-      autoClear = R.autoClear,
-      m = reflectionPlane.y,
-      c = cubeCamera.children[face];
-    hideExcluded(2, false);
-    hide(J.p.g);
-    R.shadowMap.needsUpdate = false;
-    scene.matrixWorldAutoUpdate = false;
-    R.autoClear = true;
-    reflectionPlane.y = 0;
-    try {
-      R.setRenderTarget(cubeTargets[nextCube], face);
-      R.render(scene, c);
-    } finally {
-      reflectionPlane.y = m;
-      for (const o of hiddenObjects) o.visible = true;
-      hiddenObjects.length = 0;
-      R.shadowMap.needsUpdate = sm;
-      scene.matrixWorldAutoUpdate = auto;
-      R.autoClear = autoClear;
-      R.setRenderTarget(renderTarget);
-    }
+    if (++cubeFrame % (cityQuality === 2 ? 2 : 3)) return;
+    const c = cubeCamera.children[face],
+      target = cubeTargets[nextCube];
+    target.texture.mipmapsAutoUpdate = face === 5;
+    capture(
+      scene,
+      2,
+      false,
+      () => {
+        R.setRenderTarget(target, face);
+        R.render(scene, c);
+      },
+      J.p?.g,
+    );
     if (++face < 6) return;
     face = -1;
     const M = u.refMeio.value,
@@ -577,80 +647,114 @@ export function cria(F) {
     nextCube = 1 - nextCube;
   }
 
-  let activePlane = null,
-    renderingReflection = false,
-    dt = 0.016,
-    lastScale = 0,
-    floorReflection = null;
-  // The saved projection (refVP) accounts for movement between updates.
-  // Recalculate coverage when the floor, rotation, or zoom changes.
-  function updateFloorReflection(cam, now) {
-    const e = cam.matrixWorld.elements,
-      l = lastCameraMatrix.elements,
-      z = cam.projectionMatrix.elements[5];
-    const distanceMoved = Math.hypot(e[12] - l[12], e[13] - l[13], e[14] - l[14]);
+  let renderingReflection = false,
+    dt = 0.016;
+  function clearPlane(state) {
+    state.plane.set(0, 0, 0);
+    state.map.value = null;
+    state.surface = null;
+  }
+  function disposePlane(state) {
+    clearPlane(state);
+    state.target.dispose();
+    state.targetMode = 0;
+  }
+  function bindGroundTexture() {
+    u.refMapaChao.value = main.plane.y === 3 ? main.map.value : wet.map.value;
+  }
+  function clearCube() {
+    u.refCubo0.value = u.refCubo1.value = null;
+    u.refCubo.value.set(0, 1);
+    face = -1;
+    nextCube = cubeFrame = 0;
+    foco.x = 1e9;
+  }
+  // The saved projection accounts for camera motion between updates.
+  function needsCapture(state, request, cam, now) {
+    if (!request) return false;
     if (
-      floorReflection !== S.dentro?.aberto ||
-      Math.abs(z - lastScale) > 0.025 * z ||
-      distanceMoved > 0.35
+      state.plane.y !== request.mode ||
+      state.plane.x !== request.y ||
+      state.surface !== request.surface
+    ) {
+      clearPlane(state);
+      return true;
+    }
+    const e = cam.matrixWorld.elements,
+      l = state.camera.elements,
+      scale = cam.projectionMatrix.elements[5];
+    if (
+      Math.abs(e[8] - l[8]) + Math.abs(e[9] - l[9]) + Math.abs(e[10] - l[10]) > 0.02 ||
+      Math.abs(scale - state.scale) > 0.025 * scale
     )
       return true;
-    return now - lastPlaneRender >= (distanceMoved > 0.01 ? 60 : 200);
+    if (request.mode === 3 && F.movel && cam.isOrthographicCamera) {
+      const moved = Math.hypot(e[12] - l[12], e[13] - l[13], e[14] - l[14]);
+      return moved > 0.35 || now - state.last >= (moved > 0.01 ? 60 : 200);
+    }
+    const high = (request.mode === 1 ? waterQuality : request.mode === 2 ? wetQuality : 1) === 2;
+    return ++state.frame >= (high ? 1 : 2) && now - state.last > (high ? 8 : 12);
+  }
+  function updatePlane(scene, state, request, cam, now) {
+    if (!renderMirroredPlane(scene, state, request)) {
+      clearPlane(state);
+      return;
+    }
+    state.plane.y = request.mode;
+    state.targetMode = request.mode;
+    state.surface = request.surface;
+    state.camera.copy(cam.matrixWorld);
+    state.last = now;
+    state.frame = 0;
+    state.scale = cam.projectionMatrix.elements[5];
+  }
+  function fadePlane(state, request) {
+    if (!state.map.value) return;
+    state.plane.z = Math.min(1, Math.max(0, state.plane.z + (request ? dt : -dt) * 4));
+    if (!state.plane.z && !request) clearPlane(state);
   }
   const previous = S.cena.onBeforeRender;
   S.cena.onBeforeRender = function (...x) {
     if (renderingReflection) return;
     previous.apply(this, x);
-    if (x.length < 4 || x[2] !== S.cam || !quality || !F.q.pos || F.nivel < 2) return; // F.aquece passes three arguments and only compiles shaders.
+    // Compile-only passes must not publish textures or advance incomplete cube faces.
+    if (
+      x.length < 4 ||
+      x[2] !== S.cam ||
+      collectingPrograms() ||
+      !(cityQuality || waterQuality || wetQuality || floorEnabled)
+    )
+      return;
     renderingReflection = true;
     try {
-      renderEnvironmentCube(this);
-      const requestedPlane = selectPlane(),
-        samePlane =
-          requestedPlane &&
-          activePlane &&
-          requestedPlane.mode === activePlane.mode &&
-          requestedPlane.y === activePlane.y;
-      if (samePlane) activePlane = requestedPlane;
-      else if (reflectionPlane.z <= 0 || !activePlane) activePlane = requestedPlane;
-      // Update at most every other frame and at least 12 ms apart. refVP lets sampling compensate for motion. Fast turns update every frame.
-      const e = S.cam.matrixWorld.elements,
-        l = lastCameraMatrix.elements,
-        rotated = Math.abs(e[8] - l[8]) + Math.abs(e[9] - l[9]) + Math.abs(e[10] - l[10]) > 0.02;
-      frameIndex++;
-      if (activePlane && (requestedPlane || reflectionPlane.z > 0)) {
-        const now = performance.now(),
-          mobileFloor = F.movel && activePlane.mode === 3 && S.cam.isOrthographicCamera;
-        if (
-          !planeRendered ||
-          rotated ||
-          (mobileFloor
-            ? updateFloorReflection(S.cam, now)
-            : frameIndex > 1 && now - lastPlaneRender > 12)
-        ) {
-          planeRendered = renderMirroredPlane(this, activePlane);
-          lastCameraMatrix.copy(S.cam.matrixWorld);
-          frameIndex = 0;
-          lastPlaneRender = now;
-          lastScale = S.cam.projectionMatrix.elements[5];
-          floorReflection = S.dentro?.aberto;
-        }
-        reflectionPlane.y = planeRendered ? activePlane.mode : 0;
-      } else {
-        planeRendered = false;
-        floorReflection = null;
-      }
-      const fadeIn = samePlane || (activePlane === requestedPlane && requestedPlane);
-      reflectionPlane.z = Math.min(
-        1,
-        Math.max(0, reflectionPlane.z + (fadeIn && planeRendered ? dt : -dt) * 4),
-      );
-      if (!reflectionPlane.z && !fadeIn) {
-        reflectionPlane.y = 0;
-        activePlane = null;
-        planeRendered = false;
-      }
+      if (cityQuality) renderEnvironmentCube(this);
+      if (!(waterQuality || wetQuality || floorEnabled)) return;
+      const cam = S.cam,
+        orthographic = !cam.isPerspectiveCamera,
+        mpp = orthographic
+          ? (cam.top - cam.bottom) / cam.zoom / Math.max(1, S.canvas.clientHeight)
+          : 0,
+        now = performance.now();
+      m4.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+      const indoor = S.dentro;
+      if (indoor && wet.map.value) clearPlane(wet);
+      if (
+        main.map.value &&
+        (indoor ? main.plane.y !== 3 || main.surface !== indoor.aberto : main.plane.y === 3)
+      )
+        clearPlane(main);
+      const mainRequest = selectMainPlane(orthographic, mpp),
+        wetRequest = selectWetPlane(orthographic, mpp),
+        updateMain = needsCapture(main, mainRequest, cam, now),
+        updateWet = needsCapture(wet, wetRequest, cam, now);
+      // Both textures remain available while captures alternate when both are due.
+      if (updateMain && (!updateWet || main.last <= wet.last))
+        updatePlane(this, main, mainRequest, cam, now);
+      else if (updateWet) updatePlane(this, wet, wetRequest, cam, now);
+      fadePlane(main, mainRequest);
+      fadePlane(wet, wetRequest);
     } finally {
+      bindGroundTexture();
       renderingReflection = false;
     }
   };
@@ -658,23 +762,32 @@ export function cria(F) {
     refez() {
       trackPoolVisibility();
       lastListUpdate = 0;
+      clearPlane(main);
+      clearPlane(wet);
+      bindGroundTexture();
+      clearCube();
     },
     nivel(n) {
-      quality = n ? (F.q.reflexos ?? 0) : 0;
+      const master = n >= 2 && F.q.pos ? F.q.reflexos : 0,
+        nextCity = master ? (F.q.cityReflection ?? 1) : 0,
+        nextWater = master ? (F.q.waterMirror ?? 1) : 0,
+        nextFloor = master > 1,
+        nextWet = nextFloor ? (F.q.wetMirror ?? 1) : 0;
+      if (cityQuality && !nextCity) {
+        clearCube();
+        cubeTargets.forEach((target) => target.dispose());
+      }
+      if ((!nextWater && main.targetMode === 1) || (!nextFloor && main.targetMode === 3))
+        disposePlane(main);
+      if (!nextWet && wetQuality) disposePlane(wet);
+      if ((waterQuality || wetQuality || floorEnabled) && !(nextWater || nextWet || nextFloor))
+        rawTarget.dispose();
+      cityQuality = nextCity;
+      waterQuality = nextWater;
+      wetQuality = nextWet;
+      floorEnabled = nextFloor;
+      bindGroundTexture();
       trackPoolVisibility();
-      if (quality) return;
-      reflectionPlane.set(0, 0, 0);
-      activePlane = floorReflection = null;
-      planeRendered = false;
-      refMapa.value = null;
-      rawTarget.dispose();
-      reflectionTarget.dispose();
-      W = H = 0;
-      u.refCubo0.value = u.refCubo1.value = null;
-      u.refCubo.value.set(0, 1);
-      cubeTargets.forEach((c) => c.dispose());
-      face = -1;
-      foco.x = 1e9;
     },
     passo(d) {
       dt = d;

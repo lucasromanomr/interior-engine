@@ -1,13 +1,22 @@
+import { advancedDefaults, advancedGroups } from './advanced-quality.js';
+
 const storageKey = (standalone) => (standalone ? 'bairro-visual-v1' : 'editor-visual-v1');
 const byId = (id) => document.getElementById(id);
 
-export const presets = {
+const basicPresets = {
   desligada: { sombra: 0, vegetacao: 0, pos: 0, vida: 0, reflexos: 0, resolucao: 1, auto: true },
   baixa: { sombra: 0, vegetacao: 0, pos: 0, vida: 0, reflexos: 0, resolucao: 0.75, auto: true },
   media: { sombra: 1, vegetacao: 1, pos: 1, vida: 1, reflexos: 1, resolucao: 1, auto: true },
   alta: { sombra: 1, vegetacao: 2, pos: 2, vida: 1, reflexos: 2, resolucao: 1, auto: true },
   maxima: { sombra: 2, vegetacao: 2, pos: 2, vida: 2, reflexos: 2, resolucao: 1, auto: true },
 };
+// Keep existing effects at their calibrated levels within each preset's master settings.
+export const presets = Object.fromEntries(
+  Object.entries(basicPresets).map(([name, quality]) => [
+    name,
+    { ...advancedDefaults, ...quality },
+  ]),
+);
 const presetLabels = {
   desligada: 'Desligada',
   baixa: 'Baixa',
@@ -18,6 +27,7 @@ const presetLabels = {
 };
 export const qualityOptions = ['sombra', 'vegetacao', 'pos', 'vida', 'reflexos'];
 export const legacyPresets = ['desligada', 'baixa', 'maxima'];
+const levelOptions = [...qualityOptions, ...Object.keys(advancedDefaults)];
 
 export const hasPreset = (name) => typeof name === 'string' && Object.hasOwn(presets, name);
 
@@ -28,9 +38,9 @@ export function readNumber(value, min, max, fallback) {
 }
 
 export function validateQuality(value, base) {
-  const result = { ...base };
+  const result = { ...advancedDefaults, ...base };
   if (!value || typeof value !== 'object') return result;
-  for (const key of qualityOptions) {
+  for (const key of levelOptions) {
     if ([0, 1, 2].includes(value[key])) result[key] = value[key];
   }
   if (Number.isFinite(value.resolucao))
@@ -130,18 +140,20 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
     save();
   }
 
-  function createOptionRow(label, key, choices) {
+  function createOptionRow(label, key, choices, requirements) {
     const buttons = choices.map(([text, value]) => {
       const button = createButton(text, () => changeQuality({ [key]: value }));
-      options.push([button, key, value]);
+      options.push([button, key, value, requirements]);
       return button;
     });
-    return createElement(
+    const row = createElement(
       'div',
       { className: 'fxo' },
       createElement('span', { textContent: label }),
       createGroup(label, ...buttons),
     );
+    row.dataset.quality = key;
+    return row;
   }
 
   const hour = createElement('input', { type: 'range', id: 'fxhora', min: 0, max: 24, step: 0.1 });
@@ -186,6 +198,31 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
   });
   mobile.title = 'Usa FXAA sem MSAA extra, mapas de sombra menores e reaproveita o reflexo do piso';
 
+  const advanced = createElement(
+    'details',
+    { id: 'fxadvanced' },
+    createElement('summary', { textContent: 'Opções avançadas' }),
+    ...advancedGroups.map(({ label, hint, rows }, index) => {
+      const headingId = `fxadvanced-heading-${index}`;
+      const section = createElement(
+        'section',
+        {},
+        createElement('h4', { id: headingId, textContent: label }),
+        createElement('p', { textContent: hint }),
+        ...rows.map(([key, text, labels, requirements]) =>
+          createOptionRow(
+            text,
+            key,
+            labels.map((choice, value) => [choice, value]),
+            requirements && Object.entries(requirements),
+          ),
+        ),
+      );
+      section.setAttribute('aria-labelledby', headingId);
+      return section;
+    }),
+  );
+
   const settings = createElement(
     'fieldset',
     { id: 'fxopcoes' },
@@ -209,6 +246,7 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
       ['Simples', 1],
       ['Completo', 2],
     ]),
+    advanced,
   );
   settings.ariaLabel = 'Opções de qualidade';
 
@@ -266,11 +304,15 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
   function updateQuality() {
     quality.textContent = presetLabels[F.predef];
     for (const button of presetButtons) button.ariaPressed = String(button.value === F.predef);
-    for (const [button, key, value] of options) button.ariaPressed = String(F.q[key] === value);
+    for (const [button, key, value, requirements] of options) {
+      button.ariaPressed = String(F.q[key] === value);
+      if (requirements) button.disabled = requirements.some(([master, min]) => F.q[master] < min);
+    }
     auto.ariaChecked = String(F.q.auto);
     mobile.ariaChecked = String(F.movel);
     showFps.ariaChecked = String(preferences.fps);
     settings.disabled = !F.nivel;
+    advanced.hidden = !F.nivel;
     settings.title = F.nivel ? '' : 'Escolha outra predefinição para ajustar';
     fps.hidden = !preferences.fps;
   }

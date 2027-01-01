@@ -14,6 +14,13 @@ const clamp = (v, a = 0, b = 1) => min(b, max(a, v)),
 const setDirection = (alt, az, v) =>
   v.set(sin(az * G) * cos(alt * G), sin(alt * G), cos(az * G) * cos(alt * G));
 
+// Linear-light gains for the sun and the two sources of sky fill.
+const DAYLIGHT = [
+  { direct: 0.62, fill: 1.18, environment: 1.12 },
+  { direct: 1, fill: 1, environment: 1 },
+  { direct: 1.32, fill: 0.92, environment: 0.96 },
+];
+
 /* ---------- Palette by solar elevation in degrees ---------- */
 // Zenith, horizon, solar glow, direct light, skylight, ground bounce, fog, and the intensities of direct light, skylight, and glow.
 const PALETTE = [
@@ -137,6 +144,17 @@ function buildNoiseTexture(N = 256) {
 }
 
 /* ---------- Shared shader chunks ---------- */
+const CLOUD_LAYER = `
+	uniform sampler2D uNuvemMapa;
+	uniform vec4 ceuNuvem;
+	uniform float ceuNuvemNivel;
+	const float cloudBase = 420.;
+	vec2 cloudUV( vec3 origin, vec3 direction, float height ) {
+		float travel = max( height - origin.y, 0. ) / max( direction.y, .035 );
+		return ( origin.xz + direction.xz * travel ) * .00052 + ceuNuvem.xy;
+	}
+	float cloudThreshold() { return 1. - ceuNuvem.z * 1.04; }
+`;
 const FOG_VERTEX_PARS = `#ifdef USE_FOG
 	varying float vFogDepth;
 	varying vec3 vCeuP;
@@ -151,19 +169,22 @@ const FOG_VERTEX_PARS = `#ifdef USE_FOG
 	uniform float fogFar;
 	varying float vFogDepth;
 	varying vec3 vCeuP;
-	uniform sampler2D uNuvemMapa, ceuPiso;
+	uniform sampler2D ceuPiso;
 	uniform vec4 ceuPisoUV;
 	uniform vec2 ceuEntrada;
+	uniform float ceuCantos;
 	uniform vec4 ceuNevoa;
-	uniform vec4 ceuNuvem;
+	${CLOUD_LAYER}
 	uniform vec3 ceuLuz;
 	uniform vec3 ceuNevoaCor;
 	uniform vec3 ceuNevoaSol;
 	// Fraction of direct light that passes through the clouds.
 	float ceuPassa() {
-		vec2 p = ( vCeuP.xz - ceuLuz.xz / max( ceuLuz.y, .25 ) * vCeuP.y ) * .0021 + ceuNuvem.xy;
-		float n = texture2D( uNuvemMapa, p ).r * .72 + texture2D( uNuvemMapa, p * 2.7 - ceuNuvem.xy ).r * .28;
-		return 1. - ceuNuvem.w * smoothstep( 1. - ceuNuvem.z, 1.22 - ceuNuvem.z, n );
+		if ( ceuNuvem.w <= 0. || ceuLuz.y <= 0. || vCeuP.y >= cloudBase ) return 1.;
+		vec2 p = cloudUV( vCeuP, ceuLuz, cloudBase + 14. );
+		float n = texture2D( uNuvemMapa, p ).r * .6 + texture2D( uNuvemMapa, p * 2.3 + .37 ).b * .27 + .065;
+		float threshold = cloudThreshold();
+		return 1. - ceuNuvem.w * smoothstep( threshold, threshold + .22, n );
 	}
 #endif`,
   FOG_FRAGMENT = `#ifdef USE_FOG
@@ -236,15 +257,18 @@ function patchShaderChunks() {
 		#endif`,
     ) +
     directionalLightLoop +
-    b.slice(f) +
+    b.slice(f);
+  C.lights_fragment_end =
     `
 	#if defined( USE_FOG ) && defined( RE_IndirectDiffuse )
 		if ( ceuPisoUV.z > 0. ) {
-			vec2 luz = texture2D( ceuPiso, ( vCeuP.xz - ceuPisoUV.xy ) * ceuPisoUV.z ).rg;
-			irradiance += luz.r * ceuEntrada.x * vec3( .82, .91, 1. )
-				+ luz.g * ceuEntrada.y * vec3( 1., .72, .42 );
+			vec3 luz = texture2D( ceuPiso, ( vCeuP.xz - ceuPisoUV.xy ) * ceuPisoUV.zw ).rgb;
+			irradiance += luz.r * ceuEntrada.x * vec3( .82, .91, 1. );
+			irradiance *= 1. - ceuCantos * luz.b;
+			irradiance += luz.g * ceuEntrada.y * vec3( 1., .72, .42 );
 		}
-	#endif`;
+	#endif
+` + C.lights_fragment_end;
 }
 
 /* ---------- Sky ---------- */
@@ -259,20 +283,23 @@ vec3 abobada( vec3 d ) {
 	float g = .78, mie = ( 1. - g * g ) / pow( 1. + g * g - 2. * g * m, 1.5 );
 	c += ceuBrilho * ( mie * .022 * ( .35 + e ) + pow( max( m, 0. ), 3. ) * .3 * e * e ) * ( 1. - ceuCinza );
 	c += vec3( .16, .2, .3 ) * pow( max( dot( d, ceuLua ), 0. ), 60. ) * uNoite * .5;
-	return mix( c, ceuChao, smoothstep( 0., - .35, d.y ) );
+	return mix( c, ceuChao, 1. - smoothstep( -.35, 0., d.y ) );
 }`;
 const SKY_FRAGMENT_SHADER = `
 varying vec2 vN; varying vec3 vD;
-uniform float uNoite, uTempo, uNivel; uniform vec4 ceuNuvem; uniform vec3 ceuLuz, ceuNuvemLuz, ceuNuvemSombra; uniform sampler2D uNuvemMapa; uniform vec2 ceuRumo; uniform float ceuAspecto;
+uniform float uNoite, uTempo, uNivel; uniform vec3 ceuNevoaCor, ceuLuz, ceuNuvemLuz, ceuNuvemSombra; uniform vec2 ceuRumo; uniform float ceuAspecto;
+${CLOUD_LAYER}
 ${SKY_DOME}
 float h31( vec3 p ) { p = fract( p * .1031 ); p += dot( p, p.zyx + 31.32 ); return fract( ( p.x + p.y ) * p.z ); }
 float forma( vec2 p, float l ) { return textureLod( uNuvemMapa, p, l ).r * .6 + textureLod( uNuvemMapa, p * 2.3 + .37, l + 1. ).b * .27 + textureLod( uNuvemMapa, p * 6.1, l + 2. ).g * .13; }
 // Sample the cloud layer in slices and attenuate illumination along the light direction.
 vec4 nuvens( vec3 d, float giro ) {
-	if ( d.y < .015 ) return vec4( 0. );
-	int N = uNivel > 1.5 ? 10 : 4; float k = 1. / ( d.y + .1 ), l = clamp( log2( k ) - 1.2, 0., 4. ), T0 = 1., m = max( dot( d, ceuLuz ), 0. ), lim = 1. - ceuNuvem.z * 1.04; vec3 c = vec3( 0. ); vec2 v = ceuNuvem.xy * .7;
+	if ( ceuNuvemNivel < .5 || d.y < .015 || cameraPosition.y >= cloudBase ) return vec4( 0. );
+	int N = uNivel > 1.5 ? 10 : 4; float k = 1. / ( d.y + .1 ), l = clamp( log2( k ) - 1.2, 0., 4. ), T0 = 1., m = max( dot( d, ceuLuz ), 0. ), lim = cloudThreshold(); vec3 c = vec3( 0. );
 	for ( int i = 0; i < N; i ++ ) {
-		float h = ( float( i ) + giro ) / float( N ); vec2 p = d.xz * k * ( 1. + h * .2 ) * .085 + v; float b = lim + h * h * .2 + ( 1. - smoothstep( 0., .18, h ) ) * .1, n = forma( p, l ), e = smoothstep( b, b + .15, n );
+		float h = ( float( i ) + giro ) / float( N );
+		vec2 p = cloudUV( cameraPosition, d, cloudBase + 70. * h );
+		float b = lim + h * h * .2 + ( 1. - smoothstep( 0., .18, h ) ) * .1, n = forma( p, l ), e = smoothstep( b, b + .15, n );
 		if ( e > .004 ) {
 			float o = max( 0., forma( p + ceuLuz.xz * .016, l + .6 ) - b ) + max( 0., forma( p + ceuLuz.xz * .036, l + 1.2 ) - b ) * .7, luz = exp( - o * 6.5 ) * mix( .65, 1., h );
 			vec3 q = mix( ceuNuvemSombra, ceuNuvemLuz, luz ) + ceuBrilho * pow( m, 10. ) * ( 1. - e ) * .9;
@@ -280,7 +307,7 @@ vec4 nuvens( vec3 d, float giro ) {
 		}
 	}
 	// Thin, high cirrus clouds.
-	vec2 p = d.xz * k * vec2( .05, .13 ) + v * .4; float f = smoothstep( .5, .95, textureLod( uNuvemMapa, p + textureLod( uNuvemMapa, p * 1.7, l ).g * .06, l ).r ) * .32 * ( 1. - ceuCinza );
+	vec2 p = d.xz * k * vec2( .05, .13 ) + ceuNuvem.xy * .28; float f = smoothstep( .5, .95, textureLod( uNuvemMapa, p + textureLod( uNuvemMapa, p * 1.7, l ).g * .06, l ).r ) * .32 * ( 1. - ceuCinza );
 	c += T0 * f * mix( ceuNuvemSombra, ceuNuvemLuz, .8 ); T0 *= 1. - f;
 	return vec4( c, ( 1. - T0 ) ) * smoothstep( .015, .16, d.y );
 }
@@ -298,9 +325,13 @@ void main() {
 	if ( isOrthographic ) {
 		// Isometric view uses a time-of-day gradient, soft cloud banks, and a glow toward the light.
 		float y = vN.y * .5 + .5; vec2 q = vN * vec2( ceuAspecto, 1. );
-		c = mix( mix( ceuHor, ceuNevoaFundo(), .35 ), mix( ceuHor, ceuZen, .62 ), smoothstep( -.05, 1.15, y ) );
+		c = mix( mix( ceuHor, ceuNevoaCor, .35 ), mix( ceuHor, ceuZen, .62 ), smoothstep( -.05, 1.15, y ) );
 		c += ceuBrilho * .3 * exp( - dot( q - ceuRumo * 1.5, q - ceuRumo * 1.5 ) * .55 ) * ( 1. - ceuCinza );
-		float n = forma( q * .11 + ceuNuvem.xy * .5, 1. ); c = mix( c, mix( ceuNuvemSombra, ceuNuvemLuz, .55 ), smoothstep( .42, .8, n ) * .3 );
+		if ( ceuNuvemNivel > .5 ) {
+			float n = forma( q * .11 + ceuNuvem.xy * .5, 1. );
+			float threshold = cloudThreshold();
+			c = mix( c, mix( ceuNuvemSombra, ceuNuvemLuz, .55 ), smoothstep( threshold - .11, threshold + .27, n ) * ( ceuNuvemNivel > 1.5 ? .46 : .3 ) );
+		}
 		c += estrelas( normalize( vec3( q * .55, 1. ) ) ) * uNoite * .35 * smoothstep( .1, 1., y );
 	} else {
 		vec3 d = normalize( vD ); c = abobada( d ); vec4 n = nuvens( d, giro ); float m = dot( d, ceuAstro );
@@ -314,9 +345,7 @@ void main() {
 	gl_FragColor = vec4( max( c + ( giro - .5 ) / 300., 0. ), 1. );
 	#include <tonemapping_fragment>
 	#include <colorspace_fragment>
-}`
-  .replace('ceuNevoaFundo()', 'ceuNevoaCor')
-  .replace('uniform vec3 ceuLuz,', 'uniform vec3 ceuNevoaCor, ceuLuz,');
+}`;
 
 export function cria(F) {
   const { S, u } = F,
@@ -328,9 +357,12 @@ export function cria(F) {
     ceuPiso: { value: null },
     ceuPisoUV: v4(),
     ceuEntrada: { value: new T.Vector2() },
+    ceuCantos: { value: 0 },
     uNuvemMapa: { value: buildNoiseTexture() },
     ceuNevoa: v4(0.001, 0.05, 0.5, 420),
     ceuNuvem: v4(0, 0, 0.45, 0.5),
+    ceuNuvemNivel: { value: 1 },
+    ceuAmbNuvem: { value: 0 },
     ceuLuz: v(),
     ceuNevoaCor: k(),
     ceuNevoaSol: k(),
@@ -359,6 +391,7 @@ export function cria(F) {
     g,
     new T.ShaderMaterial({
       name: 'ceu',
+      uniforms: u,
       depthWrite: false,
       fragmentShader: SKY_FRAGMENT_SHADER,
       vertexShader: `varying vec2 vN; varying vec3 vD;
@@ -384,17 +417,33 @@ void main() { vN = uv; vD = vec3( ( uv.x + projectionMatrix[2][0] ) / projection
     esfera = new T.Mesh(
       new T.SphereGeometry(10, 32, 24),
       new T.ShaderMaterial({
+        uniforms: u,
         side: T.BackSide,
         depthWrite: false,
+        toneMapped: false,
         vertexShader:
           'varying vec3 vD; void main() { vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1. ); }',
-        fragmentShader: `varying vec3 vD; uniform float uNoite;${SKY_DOME}\nvoid main() { gl_FragColor = vec4( min( abobada( normalize( vD ) ), vec3( 3. ) ), 1. ); }`,
+        fragmentShader: `
+varying vec3 vD;
+uniform float uNoite, ceuAmbNuvem;
+uniform vec3 ceuNuvemLuz, ceuNuvemSombra;
+${SKY_DOME}
+void main() {
+	vec3 d = normalize( vD );
+	vec3 sky = abobada( d );
+	vec3 cloud = mix( ceuNuvemSombra, ceuNuvemLuz, .4 );
+	sky = mix( sky, cloud, ceuAmbNuvem * smoothstep( -.08, .35, d.y ) );
+	gl_FragColor = vec4( min( sky, vec3( 3. ) ), 1. );
+}`,
       }),
     );
   environmentScene.add(esfera);
   let env = null,
     environmentHour = -9,
-    environmentRain = 0;
+    environmentRain = 0,
+    environmentClouds = -1,
+    environmentDaylight = -1,
+    environmentCoverage = -1;
   const updateEnvironment = () => {
     const n = pm.fromScene(environmentScene, 0.02, 0.1, 50);
     cena.environment = n.texture;
@@ -410,22 +459,44 @@ void main() { vN = uv; vD = vec3( ( uv.x + projectionMatrix[2][0] ) / projection
     t = new T.Vector3(),
     P = k().value,
     NUV = k().value,
-    cinza = new T.Color();
+    cinza = new T.Color(),
+    baseWind = u.uVento.value.clone(),
+    pa = PALETTE[0].c.map(() => new T.Color()),
+    gains = [0, 0, 0];
   const longe = { dir: new T.Vector3(), foco: new T.Vector3(), r: 128, prof: 460 },
     nearShadowRequest = { dir: new T.Vector3(), foco: new T.Vector3(), r: 24, prof: 460 };
   let R0 = 0,
     tSol = 0,
-    pa = [],
     enabled = false,
-    q = 2;
+    q = 2,
+    level = -1,
+    windStrength;
   function samplePalette(alt) {
     let i = 0;
     while (i < PALETTE.length - 2 && PALETTE[i + 1].g < alt) i++;
     const a = PALETTE[i],
       b = PALETTE[i + 1],
       q = clamp((alt - a.g) / (b.g - a.g));
-    pa = a.c.map((c, j) => (pa[j] || new T.Color()).copy(c).lerp(b.c[j], q));
-    return a.n.map((n, j) => n + (b.n[j] - n) * q);
+    for (let j = 0; j < pa.length; j++) pa[j].copy(a.c[j]).lerp(b.c[j], q);
+    for (let j = 0; j < gains.length; j++) gains[j] = a.n[j] + (b.n[j] - a.n[j]) * q;
+  }
+  const desaturate = (c, rain, amount = 0.75) => {
+    const l = (c.r * 0.25 + c.g * 0.6 + c.b * 0.15) * 0.72;
+    return c.lerp(cinza.setRGB(l * 0.94, l, l * 1.06), rain * amount);
+  };
+  function updateWind(dt) {
+    const target = F.calmo ? 0 : (F.q?.wind ?? 1),
+      strength = target === 2 ? 1.95 : target,
+      w = u.uVento.value;
+    windStrength ??= strength;
+    if (F.calmo) windStrength = 0;
+    else windStrength += (strength - windStrength) * (1 - Math.exp(-3.5 * dt));
+    if (abs(strength - windStrength) < 1e-4) windStrength = strength;
+    const time = u.uTempo.value,
+      gust = sin(time * 0.67) * 0.72 + sin(time * 1.63) * 0.28,
+      speed = windStrength * (1 + gust * (0.07 + max(windStrength - 1, 0) * 0.18)),
+      crosswind = windStrength * (0.05 + max(windStrength - 1, 0) * 0.16) * sin(time * 0.43);
+    w.set(baseWind.x * speed - baseWind.y * crosswind, baseWind.y * speed + baseWind.x * crosswind);
   }
   const positionShadowLight = (l, c, R, d) => {
     l.target.position.copy(c);
@@ -448,6 +519,7 @@ void main() { vN = uv; vD = vec3( ( uv.x + projectionMatrix[2][0] ) / projection
       rain = u.uChuva.value,
       now = performance.now(),
       night = u.uNoite.value;
+    updateWind(dt);
     if (!enabled) {
       enabled = true;
       cena.fog = fog;
@@ -462,38 +534,40 @@ void main() { vN = uv; vD = vec3( ( uv.x + projectionMatrix[2][0] ) / projection
     u.ceuAstro.value.copy(sunDirection);
     const hn = h > 12 ? h - 18 : h + 6;
     setDirection(14 + 40 * sin(PI * clamp(hn / 12)), 50 - hn * 12, u.ceuLua.value);
-    const [fSol, fCeu, fBri] = samplePalette(alt),
+    samplePalette(alt);
+    const [fSol, fCeu, fBri] = gains,
       moonlight = smoothstep(-3, -11, alt),
-      isSun = alt > -3;
+      isSun = alt > -3,
+      daylight = F.q?.daylight ?? 1,
+      profile = DAYLIGHT[daylight],
+      dayWeight = smoothstep(-7, 5, alt),
+      sunGain = 1 + (profile.direct - 1) * dayWeight,
+      skyGain = 1 + (profile.fill - 1) * dayWeight,
+      clouds = F.q?.clouds ?? 1,
+      cob = clouds ? clamp(u.uNuvem.value + rain * 0.5 + (clouds === 2 ? 0.21 : 0)) : 0;
     dir.copy(isSun ? sunDirection : u.ceuLua.value);
     u.uSol.value.copy(dir);
-    const lightStrength = isSun ? fSol * smoothstep(-3, 5, alt) : moonlight * 1.5,
-      nub = 1 - rain * 0.8,
-      cob = clamp(u.uNuvem.value + rain * 0.5);
+    const lightStrength = isSun ? fSol * smoothstep(0, 5, alt) * sunGain : moonlight * 1.5,
+      nub = 1 - rain * 0.8;
     u.ceuCinza.value = rain * 0.9;
-    const lum = (c) => c.r * 0.25 + c.g * 0.6 + c.b * 0.15,
-      desaturate = (c, q = 0.75) => {
-        const l = lum(c) * 0.72;
-        return c.lerp(cinza.setRGB(l * 0.94, l, l * 1.06), rain * q);
-      };
 
     // Palette colors.
     const [zen, hor, bri, luz, amb, chao, nev] = pa;
-    u.ceuZen.value.copy(desaturate(zen, 0.95));
-    u.ceuHor.value.copy(desaturate(hor, 0.95));
-    u.ceuBrilho.value.copy(bri).multiplyScalar(fBri);
+    u.ceuZen.value.copy(desaturate(zen, rain, 0.95));
+    u.ceuHor.value.copy(desaturate(hor, rain, 0.95));
+    u.ceuBrilho.value.copy(bri).multiplyScalar(fBri * sunGain);
     P.copy(luz);
     if (!isSun) P.set('#9db8ff');
-    u.uSolCor.value.copy(P).multiplyScalar(clamp(lightStrength / 3.2) * nub);
-    u.uCeuCor.value.copy(zen).lerp(hor, 0.45);
-    u.uNevoaCor.value.copy(desaturate(nev, 0.85));
+    u.uSolCor.value.copy(P).multiplyScalar(clamp(lightStrength / (3.2 * sunGain)) * sunGain * nub);
+    u.uCeuCor.value.copy(zen).lerp(hor, 0.45).multiplyScalar(skyGain);
+    u.uNevoaCor.value.copy(desaturate(nev, rain, 0.85));
     u.ceuNevoaCor.value.copy(nev);
-    u.ceuNevoaSol.value.copy(bri).multiplyScalar(fBri * 0.4 * nub);
+    u.ceuNevoaSol.value.copy(bri).multiplyScalar(fBri * 0.4 * nub * sunGain);
     u.ceuChao.value.copy(nev).lerp(chao, 0.5).multiplyScalar(0.8);
     NUV.copy(P)
       .multiplyScalar(isSun ? 0.42 + 0.4 * clamp(lightStrength) : 0.12)
       .add(cinza.copy(hor).multiplyScalar(0.42));
-    u.ceuNuvemLuz.value.copy(desaturate(NUV, 0.7));
+    u.ceuNuvemLuz.value.copy(desaturate(NUV, rain, 0.7));
     u.ceuNuvemSombra.value
       .copy(zen)
       .lerp(hor, 0.55)
@@ -503,47 +577,53 @@ void main() { vN = uv; vD = vec3( ( uv.x + projectionMatrix[2][0] ) / projection
 
     const piso = D && J?.iluminacao;
     u.ceuPiso.value = piso?.textura || null;
+    const corners = F.q?.corners ?? 1;
+    u.ceuCantos.value = corners === 2 ? 0.28 : corners === 1 ? 0.14 : 0;
     if (piso) {
       u.ceuPisoUV.value.copy(piso.uv);
-      u.ceuEntrada.value.set(1.35 * (1 - night) * (1 - 0.55 * rain), 0.9 + 0.85 * night);
+      u.ceuEntrada.value.set(1.35 * (1 - night) * (1 - 0.55 * rain) * skyGain, 0.9 + 0.85 * night);
     } else u.ceuPisoUV.value.set(0, 0, 0, 0);
-    // Raise the light source and boost skylight indoors to keep walls from shadowing the whole room.
-    ceu.color.copy(desaturate(amb, 0.5));
+    // Sky fill and light from openings keep the room legible when walls block the sun.
+    ceu.color.copy(desaturate(amb, rain, 0.5));
     ceu.groundColor.copy(chao);
-    ceu.intensity = (fCeu + rain * 0.35) * (piso ? 1.1 - night * 0.22 : D ? 1.4 + night * 0.7 : 1);
+    ceu.intensity =
+      (fCeu + rain * 0.35) * skyGain * (piso ? 1.1 - night * 0.22 : D ? 1.4 + night * 0.7 : 1);
     if (D && !piso) ceu.color.lerp(cinza.set('#ffe2bd'), night * 0.55);
     sol.color.copy(P);
     sol.intensity = lightStrength * nub * (piso ? 0.54 : D ? 0.8 : 1);
-    if (D) {
-      const a = Math.asin(clamp(dir.y, -1, 1)) / G;
-      if (a < 44) setDirection(44, Math.atan2(dir.x, dir.z) / G, dir);
-    } else if (dir.y < 0.1) {
-      dir.y = 0.1;
-      dir.normalize();
-    }
     rimLight.color.copy(zen).lerp(hor, 0.5).multiplyScalar(1.4);
-    rimLight.intensity = D ? 0.15 : 0.38 + 0.3 * (1 - night) * smoothstep(35, 10, alt);
+    rimLight.intensity = (D ? 0.15 : 0.38 + 0.3 * (1 - night) * smoothstep(35, 10, alt)) * skyGain;
     rimLight.position.set(-dir.x, 0.45, -dir.z).multiplyScalar(100);
-    cena.environmentIntensity = (D ? 0.45 : 0.5) + night * 0.25;
+    const environmentGain = 1 + (profile.environment - 1) * dayWeight;
+    cena.environmentIntensity = ((D ? 0.45 : 0.5) + night * 0.25) * environmentGain;
+    // Use average cloud cover in the environment so cloud advection does not rebuild the PMREM.
+    u.ceuAmbNuvem.value = cob * (clouds === 2 ? 0.52 : 0.24);
     if (
       !env ||
+      clouds !== environmentClouds ||
+      daylight !== environmentDaylight ||
+      abs(cob - environmentCoverage) > 0.08 ||
       abs(h - environmentHour) > (abs(alt) < 12 ? 0.08 : 0.2) ||
       abs(rain - environmentRain) > 0.2
     ) {
       environmentHour = h;
       environmentRain = rain;
+      environmentClouds = clouds;
+      environmentDaylight = daylight;
+      environmentCoverage = cob;
       updateEnvironment();
     }
 
     // Clouds and fog.
     const w = u.uVento.value,
       nv = u.ceuNuvem.value;
-    if (!F.calmo) {
-      nv.x = (nv.x + w.x * dt * 0.0035) % 100;
-      nv.y = (nv.y + w.y * dt * 0.0035) % 100;
-    }
+    nv.x += w.x * dt * 0.0035;
+    nv.y += w.y * dt * 0.0035;
     nv.z = cob;
-    nv.w = (D ? 0.12 : 0.5) * (1 - night * 0.6) * (1 - rain * 0.7);
+    nv.w = clouds
+      ? (D ? 0.12 : 0.5) * (clouds === 2 ? 1.48 : 1) * (1 - night * 0.6) * (1 - rain * 0.7)
+      : 0;
+    u.ceuNuvemNivel.value = clouds;
     const e = cam.matrixWorld.elements,
       cai = e[9],
       n = u.ceuNevoa.value,
@@ -621,7 +701,11 @@ void main() { vN = uv; vD = vec3( ( uv.x + projectionMatrix[2][0] ) / projection
       R0 = 0;
     },
     nivel(n) {
-      q = n < 2 ? 0 : (F.q?.sombra ?? 2);
+      const nextQuality = n < 2 ? 0 : (F.q?.sombra ?? 2);
+      sombras.nivel(nextQuality);
+      if (level === n && q === nextQuality) return;
+      level = n;
+      q = nextQuality;
       const tam = n ? 2048 : 4096;
       if (som.mapSize.x !== tam) {
         som.mapSize.set(tam, tam);
@@ -629,9 +713,7 @@ void main() { vN = uv; vD = vec3( ( uv.x + projectionMatrix[2][0] ) / projection
         som.map = null;
       }
       perto.visible = perto.castShadow = q > 0;
-      sombras.nivel(q);
       R0 = 0;
-      environmentHour = -9;
       som.autoUpdate = true;
       Object.assign(som.camera, { near: 1, far: 460 });
       som.camera.updateProjectionMatrix();

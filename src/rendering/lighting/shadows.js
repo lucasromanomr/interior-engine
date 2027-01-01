@@ -92,6 +92,7 @@ export function criaSombras(F) {
     ceuLugar: { value: v4() },
   });
   let q = 0,
+    shadowDistance = 1,
     G = null,
     P = null,
     L = null,
@@ -162,10 +163,15 @@ export function criaSombras(F) {
     cheio: false,
     sujos: [],
   });
-  const mapSizeFor = (n) => min((F.movel ? 1024 : 2048) * n, R.capabilities.maxTextureSize >> 1);
+  const mapSizeFor = (n, distance) => {
+    const base = F.movel ? 1024 : 2048;
+    const scale = distance === 0 ? 0.75 : distance === 2 ? 1.25 : 1;
+    // The fixed 512px lamp tile needs at least half of a 1024px far map.
+    return min(max(1024, base * n * scale), base * 2, R.capabilities.maxTextureSize >> 1);
+  };
   function allocateMaps() {
     disposeMaps();
-    const l = mapSizeFor(q),
+    const l = mapSizeFor(q, shadowDistance),
       p = l / 2,
       previousTarget = R.getRenderTarget();
     G = {
@@ -541,9 +547,25 @@ export function criaSombras(F) {
     for (const e of J.efeitos.values()) if (e.i.acao !== 'luz') return true;
     return false;
   }
+  const adjustedNear = {},
+    adjustedFar = {};
   function renderShadowFrame() {
-    const { perto, longe, chave } = request,
+    let { perto, longe } = request;
+    const { chave } = request,
       agora = performance.now();
+    if (shadowDistance !== 1) {
+      const near = shadowDistance === 0;
+      Object.assign(adjustedFar, longe);
+      // Cover the same light-space volume in the projection and in the caster cull.
+      adjustedFar.r *= near ? 0.7 : 1.35;
+      adjustedFar.prof = max(longe.prof, adjustedFar.r * 2.6 + 120);
+      longe = adjustedFar;
+      if (perto) {
+        Object.assign(adjustedNear, perto);
+        adjustedNear.r *= near ? 0.85 : 1.15;
+        perto = adjustedNear;
+      }
+    }
     if (mapa.needsUpdate) {
       mapa.needsUpdate = false;
       version++;
@@ -683,7 +705,12 @@ export function criaSombras(F) {
       request = x;
     },
     nivel(n) {
-      if (n === q && (!n || (G?.l === mapSizeFor(n) && G.movel === F.movel))) return;
+      const distance = F.q?.shadowDistance ?? 1;
+      if (shadowDistance !== distance) {
+        shadowDistance = distance;
+        context = '';
+      }
+      if (n === q && (!n || (G?.l === mapSizeFor(n, distance) && G.movel === F.movel))) return;
       q = n;
       if (q) {
         S.sol.shadow.map?.dispose();

@@ -13,8 +13,8 @@ const materialName = (o) => (o.userData.inteiro || o.material).name;
 
 /* Shaders */
 const WIND = `
-uniform float uTempo; uniform vec2 uVento; uniform float uNivel; uniform vec3 uEu;
-vec3 ventoVeg(vec3 p) { float f = length(uVento) + .001; vec2 n = uVento / f; float a = dot(p.xz, n);
+uniform float uTempo; uniform vec2 uVento; uniform float uNivel; uniform vec3 uEu; uniform bool uVegMotion;
+vec3 ventoVeg(vec3 p) { if (!uVegMotion) return vec3(0.); float f = length(uVento) + .001; vec2 n = uVento / f; float a = dot(p.xz, n);
   float raj = .5 + .5 * sin(a * .13 - uTempo * .8 + sin(p.z * .07 + p.x * .03 + uTempo * .23) * 1.7);
   float k = f * (raj * .8 + (.25 + raj * .6) * (sin(a * .6 - uTempo * 1.9) * .5 + sin(p.x * .9 + p.z * 1.3 + uTempo * 2.7) * .25));
   return vec3(n.x * k, -abs(k) * .12, n.y * k); }
@@ -40,8 +40,12 @@ const WORLD_VERTEX = (
 #undef USE_INSTANCING
 #undef USE_BATCHING`;
 const LEAF_VERTEX = `vec3 c = instanceMatrix[3].xyz; w = c + (w - c) * uVeg.z * ESCALA; vec3 v = ventoVeg(c); float fase = aNormal.w * 40. + c.x * 3.;
-  w += v * pesoVeg(c.y); vec3 q = w - c; w += vec3(sin(uTempo * 4.1 + fase), sin(uTempo * 5.3 + fase * 1.7), cos(uTempo * 4.7 + fase)) * dot(q, q) * (.1 + .16 * length(v)); vUvF = vec2((uv.x + aLado) * .5, uv.y);`;
+  if (uVegMotion) { w += v * pesoVeg(c.y); vec3 q = w - c; w += vec3(sin(uTempo * 4.1 + fase), sin(uTempo * 5.3 + fase * 1.7), cos(uTempo * 4.7 + fase)) * dot(q, q) * (.1 + .16 * length(v)); } vUvF = vec2((uv.x + aLado) * .5, uv.y);`;
 const LEAF_FRAGMENT = `vec4 tx = texture2D(uFolhas, vUvF); float pxF = max(fwidth(vUvF.x) * 1024., fwidth(vUvF.y) * 512.); diffuseColor.a = clamp(tx.g * (1. + max(0., log2(pxF)) * .22), 0., 1.);`;
+const CANOPY_SWAY = 'transformed += ventoVeg(transformed) * pesoVeg(transformed.y)';
+const PALM_SWAY = `if (uNivel > .5) ${CANOPY_SWAY} * .8;`;
+// Allow for strong wind in camera and shadow culling.
+const WIND_MARGIN = 1;
 
 function createLeafTexture(T) {
   // Red stores tone and green stores coverage. An opaque canvas prevents mipmapping from brightening the edges.
@@ -160,9 +164,11 @@ function createGroundTexture(T) {
 
 export function cria(F) {
   const { T, S, Q } = F;
+  const motionEnabled = () => !F.calmo && (F.q?.wind ?? 1) > 0;
   const uAltura = { value: 760 },
     uFolhas = { value: createLeafTexture(T) },
     uVeg = { value: new T.Vector4() },
+    uVegMotion = { value: motionEnabled() },
     vegetationGroup = new T.Group();
   vegetationGroup.name = 'vegetacao';
   F.grupo.add(vegetationGroup);
@@ -183,6 +189,7 @@ export function cria(F) {
       s.uniforms.uAltura = uAltura;
       s.uniforms.uFolhas = uFolhas;
       s.uniforms.uVeg = uVeg;
+      s.uniforms.uVegMotion = uVegMotion;
       patch(s);
     };
     m.customProgramCacheKey = () => 'veg-' + id;
@@ -276,7 +283,7 @@ export function cria(F) {
         [
           'begin_vertex',
           WORLD_VERTEX(
-            'w += ventoVeg(w) * pesoVeg(w.y) * .8; w.y += sin(uTempo * 3.3 + aNormal.w * 30.) * .06 * position.y; vAo = .55 + position.y * .6;',
+            'if (uVegMotion) { w += ventoVeg(w) * pesoVeg(w.y) * .8; w.y += sin(uTempo * 3.3 + aNormal.w * 30.) * .06 * position.y; } vAo = .55 + position.y * .6;',
           ),
         ],
       ]);
@@ -307,7 +314,7 @@ export function cria(F) {
           'begin_vertex',
           WORLD_VERTEX(`vec3 c = instanceMatrix[3].xyz; float mp = metroPixel(c), k = fatorLod(mp), some = smoothstep(aOrdem - .12, aOrdem + .02, k * 1.12 - .12), h = position.y; vH = h;
         float larg = max(1. + smoothstep(.03, .1, mp), inversesqrt(max(k, .35))); w = c + (w - c) * vec3(larg, some, larg); float alto = length(instanceMatrix[1].xyz) * some;
-        w += ventoVeg(c) * h * h * alto * .75; vec2 q = w.xz - uEu.xz; float d = length(q), pisa = (1. - smoothstep(.15, .75, d)) * step(abs(uEu.y - c.y), 1.2); w.xz += q / max(d, .05) * pisa * h * .2; w.y -= pisa * h * alto * .72; if (some < .02) w = c - vec3(0., .5, 0.);`),
+        if (uVegMotion) { w += ventoVeg(c) * h * h * alto * .75; vec2 q = w.xz - uEu.xz; float d = length(q), pisa = (1. - smoothstep(.15, .75, d)) * step(abs(uEu.y - c.y), 1.2); w.xz += q / max(d, .05) * pisa * h * .2; w.y -= pisa * h * alto * .72; } if (some < .02) w = c - vec3(0., .5, 0.);`),
         ],
       ]);
       replaceChunks(s, 'fragmentShader', [
@@ -337,7 +344,7 @@ export function cria(F) {
           'begin_vertex',
           WORLD_VERTEX(
             groundVertex +
-              ' if (aLado < 1.5) { w += ventoVeg(c) * .1; vec2 q = w.xz - uEu.xz; w.y -= (1. - smoothstep(.15, .7, length(q))) * step(abs(uEu.y - c.y), 1.2) * .12; }',
+              ' if (uVegMotion && aLado < 1.5) { w += ventoVeg(c) * .1; vec2 q = w.xz - uEu.xz; w.y -= (1. - smoothstep(.15, .7, length(q))) * step(abs(uEu.y - c.y), 1.2) * .12; }',
           ),
         ],
       ]);
@@ -354,18 +361,25 @@ export function cria(F) {
       ]);
     },
   );
+  const patchSway = (s, sway) => {
+    const wind = WIND.replace(/uniform \w+ (\w+);/g, (declaration, name) =>
+      new RegExp(`uniform\\s+\\w+\\s+${name}\\s*;`).test(s.vertexShader) ? '' : declaration,
+    );
+    replaceChunks(s, 'vertexShader', [
+      ['common', '#include <common>\n' + wind],
+      ['begin_vertex', '#include <begin_vertex>\n' + sway],
+    ]);
+  };
+  const swayDepth = (id, sway) =>
+    patchMaterial(new T.MeshDepthMaterial({ depthPacking: T.RGBADepthPacking }), id, (s) =>
+      patchSway(s, sway),
+    );
+  const canopyDepthMaterial = swayDepth('miolo-sombra', CANOPY_SWAY + ';');
+  const palmDepthMaterial = swayDepth('palmeira-sombra', PALM_SWAY);
   const canopyMaterial = patchMaterial(
     new T.MeshLambertMaterial({ vertexColors: true }),
     'miolo',
-    (s) => {
-      replaceChunks(s, 'vertexShader', [
-        ['common', '#include <common>\n' + WIND],
-        [
-          'begin_vertex',
-          '#include <begin_vertex>\n transformed += ventoVeg(transformed) * pesoVeg(transformed.y);',
-        ],
-      ]);
-    },
+    (s) => patchSway(s, CANOPY_SWAY + ';'),
   );
   // Darken the original palm leaves and animate them with the leaflets. Quality level 0 retains their original appearance.
   function patchPalmCanopies() {
@@ -378,15 +392,8 @@ export function cria(F) {
         previousCompile.call(this, s, r);
         F.injeta(s);
         if (s.vertexShader.includes('ventoVeg(')) return;
-        const v = WIND.replace(/uniform (\w+) (\w+);/g, (t, type, n) =>
-          new RegExp(`uniform\\s+\\w+\\s+${n}\\s*;`).test(s.vertexShader) ? '' : t,
-        );
-        s.vertexShader = s.vertexShader
-          .replace('#include <common>', '#include <common>\n' + v)
-          .replace(
-            '#include <begin_vertex>',
-            `#include <begin_vertex>\n if (uNivel > .5) transformed += ventoVeg(transformed) * pesoVeg(transformed.y) * .8;`,
-          );
+        s.uniforms.uVegMotion = uVegMotion;
+        patchSway(s, PALM_SWAY);
         s.fragmentShader = s.fragmentShader
           .replace(
             '#include <common>',
@@ -420,6 +427,12 @@ export function cria(F) {
     meshes.push(m);
     return m;
   };
+  const padSwayBounds = (g) => {
+    g.computeBoundingBox();
+    g.boundingBox.expandByScalar(WIND_MARGIN);
+    g.computeBoundingSphere();
+    g.boundingSphere.radius += WIND_MARGIN;
+  };
   // The Worker supplies the arrays. Start with an empty InstancedMesh to skip initializing matrices that will be replaced.
   const createMeshes = (base, mat, batches, configure) =>
     batches.map(({ n, m, c, a, esfera: e, caixa }) => {
@@ -433,7 +446,7 @@ export function cria(F) {
       im.instanceMatrix = new T.InstancedBufferAttribute(m, 16);
       im.instanceColor = new T.InstancedBufferAttribute(c, 3);
       im.count = im.userData.total = n;
-      im.boundingSphere = new T.Sphere(new T.Vector3(e[0], e[1], e[2]), e[3] + 0.6);
+      im.boundingSphere = new T.Sphere(new T.Vector3(e[0], e[1], e[2]), e[3] + WIND_MARGIN);
       im.userData.caixa = new T.Box3(
         new T.Vector3(caixa[0], caixa[1], caixa[2]),
         new T.Vector3(caixa[3], caixa[4], caixa[5]),
@@ -447,15 +460,16 @@ export function cria(F) {
     for (const canopy of r.miolos) {
       const g = new T.BufferGeometry();
       for (const k in canopy) g.setAttribute(k, new T.BufferAttribute(canopy[k], 3));
-      g.computeBoundingBox();
-      g.boundingBox.expandByScalar(0.6);
-      g.computeBoundingSphere();
-      g.boundingSphere.radius += 0.6;
-      addMesh(new T.Mesh(g, canopyMaterial)).castShadow = true;
+      padSwayBounds(g);
+      const m = addMesh(new T.Mesh(g, canopyMaterial));
+      m.castShadow = true;
+      m.customDepthMaterial = canopyDepthMaterial;
     }
     leafMeshes = createMeshes(G.folha, leafMaterial, r.folhas, (m) => {
       let n = 0,
         d = 0;
+      // Leaf LOD can enlarge cards beyond the worker's rest-pose bounds.
+      m.boundingSphere.radius += 1.5;
       m.castShadow = true;
       m.customDepthMaterial = depthMaterial;
       m.onBeforeShadow = () => {
@@ -538,6 +552,7 @@ export function cria(F) {
   // Rebuild only when the scene or quality changes. F.segura keeps the last frame visible until the result arrives.
   function refreshVegetation() {
     const [n, v] = getQuality();
+    uVegMotion.value = motionEnabled();
     patchPalmCanopies();
     uVeg.value.set(
       ...[
@@ -546,8 +561,15 @@ export function cria(F) {
         [0.018, 0.15, 1, 0.035],
       ][v],
     );
-    for (const o of S.fixos.find((g) => g.name === 'plantas')?.children || [])
-      if (o.isMesh && CANOPIES.includes(materialName(o))) o.layers.mask = n ? 0 : 1;
+    for (const o of S.fixos.find((g) => g.name === 'plantas')?.children || []) {
+      if (!o.isMesh) continue;
+      const name = materialName(o);
+      if (CANOPIES.includes(name)) o.layers.mask = n ? 0 : 1;
+      if (o.castShadow && !o.customDepthMaterial && PALM_FRONDS.includes(name)) {
+        o.customDepthMaterial = palmDepthMaterial;
+        padSwayBounds(o.geometry);
+      }
+    }
     if (!n || (sceneKey === S.fixos && builtQuality === v) || (!F.predef && !precompute(v))) return;
     sceneKey = S.fixos;
     builtQuality = v;
@@ -584,7 +606,13 @@ export function cria(F) {
     const p = o.material.clippingPlanes || null;
     if (p === clippingPlanes) return;
     clippingPlanes = p;
-    for (const m of [leafMaterial, depthMaterial, frondMaterial, canopyMaterial]) {
+    for (const m of [
+      leafMaterial,
+      depthMaterial,
+      frondMaterial,
+      canopyMaterial,
+      canopyDepthMaterial,
+    ]) {
       m.clippingPlanes = p;
       m.clipIntersection = o.material.clipIntersection;
       m.clipShadows = o.material.clipShadows;

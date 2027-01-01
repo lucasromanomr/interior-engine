@@ -568,6 +568,26 @@ svg {
   font-size: 14px;
   color: var(--muted);
 }
+#fxadvanced summary {
+  min-height: 44px;
+  padding: 12px 4px;
+  color: var(--text);
+}
+#fxadvanced h4 {
+  margin-top: 16px;
+  color: var(--text);
+}
+#fxadvanced p {
+  color: var(--muted);
+}
+#fxpainel #fxadvanced .fxo {
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 10px;
+}
+#fxpainel #fxadvanced .seg button {
+  min-height: 44px;
+  line-height: 1.2;
+}
 #fxpainel .fxc {
   display: flex;
   align-items: center;

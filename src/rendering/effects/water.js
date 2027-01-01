@@ -1,6 +1,8 @@
 // Water effects for tiled pools, low mist, gutter runoff, rain, and splashes.
 // The pool surface is an opaque plane. The shader traces the refracted ray to a wall or the bottom, so the terrain needs no cutout.
 // The uniforms from F.u use the g prefix here to avoid redeclaring names used by fog chunks.
+import { createRiver } from './river.js';
+
 const POOL_TERRAIN_COLORS = ['#4db4cf', '#66c6dc'],
   POOL_SURFACE_HEIGHT = 0.327,
   POOL_MARGIN = 0.13,
@@ -31,7 +33,7 @@ void main(){vCx=aCx;vViz=aViz;vLado=aLado;vec3 transformed=position,transformedN
 #include <fog_vertex>
 }`;
 const POOL_FRAGMENT = `
-varying vec3 vP;flat varying vec4 vCx,vViz;flat varying float vLado;uniform vec4 uAneis[12];uniform float uCeuVivo;
+varying vec3 vP;flat varying vec4 vCx,vViz;flat varying float vLado;uniform vec4 uAneis[12];uniform float uCeuVivo,uWaterMirror,uWindLevel;
 #include <common>
 #include <packing>
 #include <fog_pars_fragment>
@@ -47,7 +49,7 @@ float lado(float d,vec2 q,float along,vec2 r){return viz(q)?length(vec2(d,min(ab
 float borda(vec2 p){vec4 d=vec4(p-vCx.xy,vCx.zw-p);return min(min(lado(d.x,vec2(vCx.x,p.y),p.y,vViz.yw),lado(d.z,vec2(vCx.z,p.y),p.y,vViz.yw)),min(lado(d.y,vec2(p.x,vCx.y),p.x,vViz.xz),lado(d.w,vec2(p.x,vCx.w),p.x,vViz.xz)));}
 vec3 onda(vec2 p){return texture2D(tOnda,p).xyz*2.-1.;}
 // The wind pushes the flow, and the pump return slowly circulates water around the center.
-vec2 fluxo(vec2 p){vec2 c=(vCx.xy+vCx.zw)*.5,h=(vCx.zw-vCx.xy)*.5,q=(p-c)/h;return gVento*.12+vec2(-q.y,q.x)*.16*(1.-.5*dot(q,q));}
+vec2 fluxo(vec2 p){vec2 c=(vCx.xy+vCx.zw)*.5,h=(vCx.zw-vCx.xy)*.5,q=(p-c)/h;return gVento*uWindLevel*.12+vec2(-q.y,q.x)*.16*(1.-.5*dot(q,q));}
 vec2 pingos(vec2 p,float cel,float vel){vec2 g=vec2(0.),id=floor(p/cel);float t=gTempo*vel;for(int k=0;k<2;k++){vec2 c=id+float(k)*vec2(131.,57.);float f=acaso(vec3(c,3.)).x+t,n=floor(f);f-=n;vec3 r=acaso(vec3(c,mod(n,97.)));if(r.z>gChuva*.85)continue;vec2 d=p-(id+.3+.4*r.xy)*cel;float l=length(d),R=f*cel*.42;g+=d/max(l,.004)*sin((l-R)*170.*.35/cel)*smoothstep(.09*cel,0.,abs(l-R))*(1.-f)*(1.-f);}return g;}
 float caustica(vec2 uv){vec2 p=mod(uv*6.2832,6.2832)-250.,i=p;float c=1.,T=gTempo*.55;for(int n=0;n<4;n++){float t=T*(1.-3.5/float(n+1));i=p+vec2(cos(t-i.x)+sin(t+i.y),sin(t-i.y)+cos(t+i.x));c+=1./length(vec2(p.x/(sin(i.x+t)/.005),p.y/(cos(i.y+t)/.005)));}c=1.17-pow(c*.25,1.4);return pow(abs(c),8.);}
 vec3 azulejo(vec2 q,float px,vec3 cor,float tam){vec2 id=floor(q/tam),f=abs(fract(q/tam)-.5);float j=1.-smoothstep(.46-px/tam,.475+px/tam,max(f.x,f.y)),v=acaso(vec3(id,7.)).x,some=smoothstep(.6,.15,px/tam);return mix(cor,mix(vec3(.80,.86,.86),cor*(.95+.09*v),j),some);}
@@ -62,8 +64,9 @@ void main(){
     vec3 W=P+D*tn;vec2 w=W.xz;float d=borda(w);
     // Waves use two flow phases at three scales.
     vec2 fl=fluxo(w);float f0=fract(gTempo*.22),f1=fract(f0+.5),m=abs(f0*2.-1.);vec3 o=mix(onda((w-fl*f0*4.5)*.19),onda((w-fl*f1*4.5)*.19+.37),m);
-    vec3 o2=onda(w*.53+vec2(gTempo*.035,-gTempo*.028)+o.xy*.05);vec3 o3=gNivel>1.5?onda(w*1.35-vec2(gTempo*.09,gTempo*.05)*(.6+gVento)):vec3(0.);
-    float vv=.6+.5*length(gVento);vec2 g=(o.xy*.10+o2.xy*.05+o3.xy*.018)*vv;float crista=0.;
+    vec2 vento=gVento*uWindLevel;
+    vec3 o2=onda(w*.53+vec2(gTempo*.035,-gTempo*.028)+o.xy*.05);vec3 o3=gNivel>1.5?onda(w*1.35-vec2(gTempo*.09,gTempo*.05)*(.6+vento)):vec3(0.);
+    float vv=.6+.5*length(vento);vec2 g=(o.xy*.10+o2.xy*.05+o3.xy*.018)*vv;float crista=0.;
     for(int i=0;i<12;i++){vec4 a=uAneis[i];float t=gTempo-a.z;if(a.w<=0.||t<0.||t>3.2)continue;vec2 q=w-a.xy;float l=length(q),R=t*1.05,k=exp(-pow((l-R)*3.4,2.))*exp(-t*1.25)*a.w/(1.+R*.6);g+=q/max(l,.03)*sin((l-R)*19.)*k*.42;crista+=k*(.5+.5*sin((l-R)*19.));}
     float nada=step(gEu.y,-.3);{vec2 q=w-gEu.xz;float l=length(q);g+=nada*q/max(l,.03)*sin(l*15.-gTempo*8.)*.13*exp(-l*1.5);}
     if(gChuva>.02)g+=(pingos(w,.36,1.5)+pingos(w+.17,.23,1.9))*.38*smoothstep(.12,.03,px);
@@ -83,9 +86,9 @@ void main(){
     luz+=luzNoite*la*(1.+ca*1.5);cor=az*luz+vec3(.75,1.,.98)*gNoite*smoothstep(.17,.09,p1)*2.2;
     float cam=t+fundo*.5;vec3 abs3=exp(-vec3(.46,.085,.055)*cam);vec3 turva=vec3(.015,.30,.40)*(amb*.95+sol*.5)+vec3(.02,.42,.55)*gNoite*lv*.85;cor=cor*abs3+turva*(1.-exp(-cam*.24));
     // Surface lighting combines a Fresnel sky reflection, sun glitter, and foam.
-    float nv=max(dot(N,V),.02),fr=.02+.98*pow(1.-nv,5.);vec3 E=reflect(D,N);E.y=abs(E.y);float nu=smoothstep(.62-gNuvem*.5,.95,onda(w*.012+E.xz*.21+gVento*gTempo*.003).z*.5+.5);vec3 ceu=mix(gNevoaCor,gCeuCor,smoothstep(0.,.65,E.y));ceu=mix(ceu,gNevoaCor*1.08,nu*.6)*dia;
+    float nv=max(dot(N,V),.02),fr=.02+.98*pow(1.-nv,5.);vec3 E=reflect(D,N);E.y=abs(E.y);float nu=smoothstep(.62-gNuvem*.5,.95,onda(w*.012+E.xz*.21+vento*gTempo*.003).z*.5+.5);vec3 ceu=mix(gNevoaCor,gCeuCor,smoothstep(0.,.65,E.y));ceu=mix(ceu,gNevoaCor*1.08,nu*.6)*dia;
 #ifdef TEM_REFLEXO
-    if(refPlano.y==1.){vec3 Er=reflect(D,normalize(vec3(-g.x*.45,1.,-g.y*.45)));Er.y=max(abs(Er.y),.04);vec4 rr=refLe(vP,Er,.012);ceu=mix(ceu,rr.rgb,rr.a);}
+    if(uWaterMirror>0.&&refPlano.y==1.&&refPlano.z>0.){vec3 Er=reflect(D,normalize(vec3(-g.x*.45,1.,-g.y*.45)));Er.y=max(abs(Er.y),.04);vec4 rr=refLe(vP,Er,.012);ceu=mix(ceu,rr.rgb,min(1.,rr.a*(.75+.25*uWaterMirror)));}
 #endif
     cor=mix(cor,ceu,clamp(fr*1.5+.05+.16*smoothstep(.02,.13,dot(g,normalize(V.xz+1e-4))),0.,1.));
     vec3 Nb=normalize(vec3(-g.x*3.2-o3.y*.16,1.,-g.y*3.2+o3.x*.16)),M=normalize(L+V);float hb=max(dot(Nb,M),0.),br=pow(hb,420.)*5.+pow(hb,60.)*.16;br*=1.+2.*smoothstep(.35,.8,o3.z);cor+=gSolCor*br*sombra*alto*(1.-gNoite*.8)*(1.-gChuva*.85);
@@ -218,7 +221,10 @@ export function cria(F) {
     uAlvo = { value: vec(0, 0, 0) },
     uLado = { value: vec(34, 18, 34) },
     uForca = { value: 0 },
-    uCeuVivo = { value: 1 };
+    uCeuVivo = { value: 1 },
+    uWaterMirror = { value: 1 },
+    uWindLevel = { value: 1 };
+  const surfaceUniforms = { uCeuVivo, uWaterMirror, uWindLevel };
   const heightTarget = new T.WebGLRenderTarget(1024, 1024, {
     type: T.HalfFloatType,
     format: T.RGBAFormat,
@@ -249,6 +255,15 @@ export function cria(F) {
     m.onBeforeCompile = (s) => F.injeta(s);
     return m;
   };
+  const river = createRiver(
+    F,
+    G,
+    POOL_SURFACE_HEIGHT,
+    createMaterial,
+    COMMON,
+    COLOR_OUTPUT,
+    surfaceUniforms,
+  );
   // The sky supplies a local shadow map with a penumbra. Otherwise use the Three.js shadow mask.
   const sunShadow =
     '\n#if defined(USE_FOG)&&defined(USE_SHADOWMAP)&&NUM_DIR_LIGHT_SHADOWS>1\n#define SOMBRA_SOL ' +
@@ -335,7 +350,7 @@ export function cria(F) {
       'piscina',
       POOL_VERTEX,
       sunShadow + POOL_FRAGMENT,
-      { uAneis: { value: rippleRings }, uCeuVivo },
+      { uAneis: { value: rippleRings }, ...surfaceUniforms },
       { lights: true },
     ),
     800,
@@ -621,10 +636,14 @@ export function cria(F) {
     refez() {
       updateTerrainPools();
       buildGutter();
+      river.sync();
       heightMapDirty = true;
     },
     nivel(n) {
       q = n < 2 ? 0 : (F.q?.vida ?? 2);
+      uWaterMirror.value = n ? (F.q?.waterMirror ?? 1) : 0;
+      uWindLevel.value = [0, 1, 1.45][F.q?.wind ?? 1];
+      river.sync();
       updateTerrainPools();
       gC.instanceCount = n ? RAIN_COUNTS[q] : 0;
       gK.instanceCount = n ? RING_COUNTS[q] : 0;
@@ -640,6 +659,7 @@ export function cria(F) {
         h = F.hora,
         outdoors = !S.dentro,
         smoothStep = (a, b, v) => T.MathUtils.smoothstep(v, a, b);
+      river.sync();
       poolMesh.visible = S.fixos[0]?.visible !== false;
       uCeuVivo.value = F.modulos.ceu?.passo ? 1 : 0.3;
       uForca.value =

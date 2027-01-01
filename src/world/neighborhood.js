@@ -390,19 +390,28 @@ class Neighborhood {
   }
   // Stream detailed pieces within the radius in meters and signal shadow and clipping updates.
   foco(x, y, raio, predios, pressa) {
-    const f = this.lastFocus;
-    if (!f || Math.hypot(f[0] - x, f[1] - y) > 2 || f[2] !== raio) {
-      this.lastFocus = [x, y, raio];
+    const distance = this.S?.fx?.q?.viewDistance ?? 1;
+    const f = this.lastFocus,
+      distanceChanged = f && f[3] !== distance;
+    if (!f || distanceChanged || Math.hypot(f[0] - x, f[1] - y) > 2 || f[2] !== raio) {
+      this.lastFocus = [x, y, raio, distance];
+      const radius =
+        raio <= 0 || distance === 1
+          ? raio
+          : distance === 0
+            ? raio * 0.75
+            : raio + Math.min(45, raio * 0.35);
+      const unloadMargin = distanceChanged ? 0 : 30;
       const fila = (this.detailQueue = []);
       for (const u of this.units) {
         const d = distanceToBounds(x, y, u.caixa),
-          r = raio * (u.tipo === 'torres' || raio < 0 ? 1 : 1.4);
+          r = radius * (u.tipo === 'torres' || radius < 0 ? 1 : 1.4);
         if (d < r) {
           if (!u.det) {
             u.d = d;
             fila.push(u);
           }
-        } else if (u.det && d > r + 30) {
+        } else if (u.det && d > r + unloadMargin) {
           this.hideDetail(u);
           this.shadowDirty = true;
         }

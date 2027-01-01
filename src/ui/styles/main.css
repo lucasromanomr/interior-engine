@@ -1261,6 +1261,14 @@ body.jogando #fxpainel {
   gap: 8px;
   margin-bottom: 6px;
 }
+#fxpainel > .cab:first-child {
+  position: sticky;
+  top: -12px;
+  z-index: 2;
+  padding: 12px 0 6px;
+  margin-top: -12px;
+  background: var(--painel);
+}
 #fxpainel h2 {
   font-size: 18px;
   margin: 0;
@@ -1321,6 +1329,44 @@ body.jogando #fxpainel {
   border: 0;
   margin: 8px 0 0;
   padding: 0;
+}
+#fxadvanced {
+  min-width: 0;
+  margin-top: 12px;
+  border-top: 1px solid var(--linha);
+}
+#fxadvanced summary {
+  padding: 12px 4px;
+  color: var(--tinta);
+  font-weight: 600;
+  cursor: pointer;
+}
+#fxadvanced summary:focus-visible,
+#fxadvanced button:focus-visible {
+  outline: 2px solid var(--led);
+  outline-offset: 2px;
+}
+#fxadvanced h4 {
+  margin: 14px 0 4px;
+  color: var(--tinta);
+  font-size: 14px;
+}
+#fxadvanced p {
+  margin: 4px 0 8px;
+  color: var(--suave);
+  font-size: 12px;
+  line-height: 1.4;
+}
+#fxadvanced .fxo {
+  grid-template-columns: minmax(0, 128px) minmax(0, 1fr);
+}
+#fxadvanced .seg {
+  min-width: 0;
+}
+#fxadvanced .seg button {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .fxo {
   display: grid;
