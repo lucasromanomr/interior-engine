@@ -171,7 +171,7 @@ const FOG_VERTEX_PARS = `#ifdef USE_FOG
 	varying vec3 vCeuP;
 	uniform sampler2D ceuPiso;
 	uniform vec4 ceuPisoUV;
-	uniform vec2 ceuEntrada;
+	uniform float ceuEletrica;
 	uniform float ceuCantos;
 	uniform vec4 ceuNevoa;
 	${CLOUD_LAYER}
@@ -188,6 +188,9 @@ const FOG_VERTEX_PARS = `#ifdef USE_FOG
 	}
 #endif`,
   FOG_FRAGMENT = `#ifdef USE_FOG
+	#ifdef WINDOW_LIGHTING
+	if ( ! windowInsideRoom )
+	#endif
 	{
 		// ceuNevoa stores density, height falloff, maximum opacity, and orthographic target-plane depth.
 		vec3 ceuD = isOrthographic ? - vec3( viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2] ) : normalize( vCeuP - cameraPosition );
@@ -263,9 +266,8 @@ function patchShaderChunks() {
 	#if defined( USE_FOG ) && defined( RE_IndirectDiffuse )
 		if ( ceuPisoUV.z > 0. ) {
 			vec3 luz = texture2D( ceuPiso, ( vCeuP.xz - ceuPisoUV.xy ) * ceuPisoUV.zw ).rgb;
-			irradiance += luz.r * ceuEntrada.x * vec3( .82, .91, 1. );
 			irradiance *= 1. - ceuCantos * luz.b;
-			irradiance += luz.g * ceuEntrada.y * vec3( 1., .72, .42 );
+			irradiance += luz.g * ceuEletrica * vec3( 1., .72, .42 );
 		}
 	#endif
 ` + C.lights_fragment_end;
@@ -356,7 +358,7 @@ export function cria(F) {
   Object.assign(u, {
     ceuPiso: { value: null },
     ceuPisoUV: v4(),
-    ceuEntrada: { value: new T.Vector2() },
+    ceuEletrica: { value: 0 },
     ceuCantos: { value: 0 },
     uNuvemMapa: { value: buildNoiseTexture() },
     ceuNevoa: v4(0.001, 0.05, 0.5, 420),
@@ -581,9 +583,9 @@ void main() {
     u.ceuCantos.value = corners === 2 ? 0.28 : corners === 1 ? 0.14 : 0;
     if (piso) {
       u.ceuPisoUV.value.copy(piso.uv);
-      u.ceuEntrada.value.set(1.35 * (1 - night) * (1 - 0.55 * rain) * skyGain, 0.9 + 0.85 * night);
+      u.ceuEletrica.value = 0.9 + 0.85 * night;
     } else u.ceuPisoUV.value.set(0, 0, 0, 0);
-    // Sky fill and light from openings keep the room legible when walls block the sun.
+    // The window lighting shader controls how much of this outdoor light reaches a room.
     ceu.color.copy(desaturate(amb, rain, 0.5));
     ceu.groundColor.copy(chao);
     ceu.intensity =

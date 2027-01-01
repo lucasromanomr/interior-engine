@@ -1,4 +1,5 @@
 import { MODULOS } from '../assets/catalog.js';
+import { registerStandaloneLightSwitch } from '../assets/furniture/lighting.js';
 import { desenhaPiso, lePiso, adiantaPiso, preparaPiso } from './floor.js';
 
 const byId = (id) => document.getElementById(id);
@@ -407,6 +408,7 @@ byId('qcena').addEventListener('webglcontextlost', (event) => {
   event.preventDefault();
   showError('O celular fechou o jogo para liberar memória.');
 });
+registerStandaloneLightSwitch(MODULOS);
 window.celular = Object.assign(celular, { MODULOS });
 
 start().catch((error) => {

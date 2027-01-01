@@ -9,6 +9,13 @@ import {
 import { batchMeshesInSteps } from '../rendering/mesh-batching.js';
 import { isSuspended } from './placement.js';
 
+export function isCeilingLight(object) {
+  const module = catalog[object.modulo];
+  return (
+    module.apoio === 'teto' && /^(plafon|pendente|lustre)/.test(module.papel?.[0] || object.modulo)
+  );
+}
+
 export function createFloorMeshes({
   withFloorPreview,
   createRooms,
@@ -70,11 +77,7 @@ export function createFloorMeshes({
     for (const object of project.objetos) {
       const root = rootObject(object);
       const support = catalog[root.modulo].apoio;
-      if (
-        support === 'teto' &&
-        !/^(plafon|pendente|lustre)/.test(catalog[root.modulo].papel?.[0] || root.modulo)
-      )
-        continue;
+      if (support === 'teto' && !isCeilingLight(root)) continue;
       if (support !== 'teto') visible.push(object.id);
       const key = wallOf(root);
       if (key) wallOwners.set(object.id, 'm:' + key);
@@ -94,14 +97,13 @@ export function createFloorMeshes({
 
     const result = yield* batchMeshesInSteps(scene, true, batchVertexLimit);
     const parts = new Map();
-    // Ceiling lights are visible in third person and cast no shadow on the room.
+    // Keep overhead fixtures out of the room's shadow pass in both camera modes.
     if (ceiling.children.length) {
       const lights = yield* batchMeshesInSteps(ceiling, true, batchVertexLimit);
       result.userData.teto = lights;
       lights.traverse((object) => {
         object.castShadow = false;
       });
-      lights.visible = false;
       result.add(lights);
       yield;
     }
@@ -214,7 +216,10 @@ export function createFloorMeshes({
     scene.add(rooms);
     for (const object of project.objetos) {
       const root = rootObject(object);
-      if (withWalls ? catalog[root.modulo].apoio === 'teto' : !isVisible(object)) continue;
+      const hidden = withWalls
+        ? catalog[root.modulo].apoio === 'teto' && !isCeilingLight(root)
+        : !isVisible(object);
+      if (hidden) continue;
       visible.push(object.id);
       const suspended = isSuspended(root);
       if (!suspended && ready) continue;

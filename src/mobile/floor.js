@@ -7,7 +7,7 @@ import {
 } from '../assets/catalog.js';
 import { comLeve as withLowDetail } from '../assets/furniture.js';
 import { ESTILOS as styles } from '../assets/styles.js';
-import { createFloorMeshes } from '../editor/floor-mesh.js';
+import { createFloorMeshes, isCeilingLight } from '../editor/floor-mesh.js';
 import { createPlacement, isWallMounted, isSuspended } from '../editor/placement.js';
 import { getStyle, setStyle } from '../rendering/materials/style-materials.js';
 import { buildRoom, wallAt } from '../rendering/walls.js';
@@ -172,7 +172,7 @@ function floorMeshes(project, quarter, lowDetail) {
   function isVisible(object) {
     const root = rootObject(object);
     const room = roomOf(root);
-    if (catalog[root.modulo].apoio === 'teto') return false;
+    if (catalog[root.modulo].apoio === 'teto') return isCeilingLight(root);
     if (isWallMounted(root)) return tallWall(room, root.giro);
     if (!isSuspended(root)) return true;
     const adjacent = wallsNearObject(root, room);

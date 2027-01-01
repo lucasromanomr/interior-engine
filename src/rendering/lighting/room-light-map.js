@@ -1,4 +1,4 @@
-// Each 20 cm texel stores daylight (R), electric light (G), and baked wall occlusion (B).
+// Each 20 cm texel stores electric light (G) and baked wall occlusion (B). Red is reserved.
 import * as T from 'three';
 import { MODULOS } from '../../assets/catalog.js';
 import { createLightingCircuits } from '../../game/lighting-circuits.js';
@@ -136,26 +136,13 @@ export function iluminaAndar(floor, floorKey, levels) {
         const x = x0 + (column + 0.5) / 5,
           z = z0 + (row + 0.5) / 5;
         const offset = 4 * (column + row * width);
-        let daylight = 0,
-          electric = 0;
-        for (const opening of circuit.janelas) {
-          const dx = Math.abs(x - opening.X),
-            dz = Math.abs(z - opening.Z);
-          const distance = opening.o.giro % 180 ? dx : dz;
-          const lateral = Math.max(0, (opening.o.giro % 180 ? dz : dx) - opening.L / 2);
-          daylight = Math.max(
-            daylight,
-            Math.min(1, (opening.L * opening.H) / 1.8) /
-              (1 + 0.32 * distance * distance + 1.6 * lateral * lateral),
-          );
-        }
+        let electric = 0;
         for (const fixture of circuit.teto) {
           electric = Math.max(
             electric,
             1 / (1 + 0.28 * ((x - fixture.X) ** 2 + (z - fixture.Z) ** 2)),
           );
         }
-        data[offset] = Math.round(255 * daylight);
         data[offset + 2] = bakedOcclusion[offset / 4];
         samples.push(offset + 1, 255 * electric);
       }

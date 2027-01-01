@@ -308,10 +308,14 @@ const MATERIAL_FRAGMENT_BODY = `
   }
 #endif
   // Rain darkens porous surfaces, smooths them, and pools on flat surfaces.
-  if(uMolhado>.001){
-    float mo=uMolhado*(deitado?1.:.7), poca=0.; vec3 Nn=N;
+  float wetness=uMolhado;
+#ifdef WINDOW_LIGHTING
+  if(windowInsideRoom) wetness=0.;
+#endif
+  if(wetness>.001){
+    float mo=wetness*(deitado?1.:.7), poca=0.; vec3 Nn=N;
 #if FAM==1||FAM==2||FAM==10||FAM==11
-    if(N.y>.9){ float a=texture2D(uRuido,p*.055+.13).g*.8+macro.g*.2; poca=smoothstep(.6,.66,a+g*.05)*smoothstep(.2,.85,uMolhado); nt*=1.-poca; if(uChuva>.01&&px<.09) nt+=mPingo(p)*.16*uChuva*(.25+.75*poca)*(1.-smoothstep(.03,.09,px)); Nn=normalize(N+eT*nt.x+eB*nt.y); }
+    if(N.y>.9){ float a=texture2D(uRuido,p*.055+.13).g*.8+macro.g*.2; poca=smoothstep(.6,.66,a+g*.05)*smoothstep(.2,.85,wetness); nt*=1.-poca; if(uChuva>.01&&px<.09) nt+=mPingo(p)*.16*uChuva*(.25+.75*poca)*(1.-smoothstep(.03,.09,px)); Nn=normalize(N+eT*nt.x+eB*nt.y); }
 #endif
     c*=1.-mo*poro-poca*.22; rug=mix(rug,mix(rug*.5,.17,poca),mo);
     float f=(.03+.75*pow(1.-clamp(-dot(Nn,V),0.,1.),3.))*(poca*1.6+(poro>0.?.22:0.)*mo*(deitado?1.:.35)); vec3 r=reflect(V,Nn), rc=mCeu(r)*1.5;
@@ -321,7 +325,7 @@ const MATERIAL_FRAGMENT_BODY = `
     totalEmissiveRadiance+=rc*f;
   }
 #if FAM!=6&&FAM!=7&&FAM!=8&&FAM!=9
-  rug+=reliefRoughness*(1.-uMolhado);
+  rug+=reliefRoughness*(1.-wetness);
 #endif
   diffuseColor.rgb=max(c,0.); roughnessFactor=clamp(rug,.05,1.); metalnessFactor=met;
 #if NIV<1
@@ -350,10 +354,16 @@ export function pele(F, m) {
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
+#ifdef WINDOW_LIGHTING
+  if ( ! windowInsideRoom ) {
+#endif
 #if NUM_DIR_LIGHTS>0
   { float nl=dot(normal,directionalLights[0].direction), passa=smoothstep(-.55,.25,nl)*(1.-smoothstep(.05,.6,nl)); reflectedLight.directDiffuse+=directionalLights[0].color*diffuseColor.rgb*vec3(1.,.34,.2)*passa*.11; }
 #endif
-  { float b=pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),3.); if(isOrthographic) b=pow(1.-clamp(normal.z,0.,1.),3.); reflectedLight.indirectDiffuse+=diffuseColor.rgb*(uCeuCor*.5+vec3(.4,.14,.09))*b*mix(.45,.12,uNoite); }`,
+  { float b=pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),3.); if(isOrthographic) b=pow(1.-clamp(normal.z,0.,1.),3.); reflectedLight.indirectDiffuse+=diffuseColor.rgb*(uCeuCor*.5+vec3(.4,.14,.09))*b*mix(.45,.12,uNoite); }
+#ifdef WINDOW_LIGHTING
+  }
+#endif`,
       );
   };
   m.customProgramCacheKey = () => 'pele' + (F.nivel ? 1 : 0);

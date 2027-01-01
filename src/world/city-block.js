@@ -14,6 +14,7 @@ import { BLOCK_FRAME, toLocalFrame, fromLocalFrame, floorViewBounds } from './co
 import { createFloorLoader } from './floor-loader.js';
 import { createFloorSession } from './floor-session.js';
 import { floorName, renderFloorPanel, renderFloorLabels } from './floor-panel.js';
+import { createWindowLighting } from '../rendering/lighting/window-lighting.js';
 import {
   roofPlane,
   foregroundAboveFloor,
@@ -247,6 +248,7 @@ function mountScene() {
     sel: null,
     sujo: true,
   };
+  S.windowLighting = createWindowLighting(S);
   const getEditor = () => api;
   floorLoader = createFloorLoader({
     state: S,
@@ -498,8 +500,8 @@ function updateCamera() {
   }
 }
 function updateSunlight() {
-  const a = Math.PI / 4 + (S.quarto * Math.PI) / 2 - 1,
-    D = S.dentro,
+  const D = S.dentro,
+    a = Math.PI / 4 - 1 + (D ? S.mundo.rotation.y : (S.quarto * Math.PI) / 2),
     L = !D && S.luzEm,
     [lx, ly] = L ? noQuadro(L) : [0, 0],
     c = D ? new T.Vector3(D.centro[0], D.h, -D.centro[1]) : new T.Vector3(lx, 0, -ly),
@@ -517,6 +519,7 @@ function updateSunlight() {
     sc.updateProjectionMatrix();
     S.sol.shadow.normalBias = D ? 0.03 : 0.12 * longe;
   }
+  S.windowLighting.update();
   invalidateShadows();
 }
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -552,6 +555,7 @@ function renderFrame(agora) {
       updateCamera();
       updateNeighborhoodDetail();
       S.bairro?.enquadra(S);
+      S.windowLighting.update();
       if (S.corteNovo) {
         S.corteNovo = false;
         if (S.jogo) S.fx?.aquece?.();
@@ -1055,6 +1059,7 @@ export function anoitece(v, doCiclo) {
   acende(VIDROS[3], '#ffdf9e');
   acende('#d9dcdc', '#fff0c8');
   S.noite = v;
+  S.windowLighting.update();
   if (!doCiclo && S.fx?.mobileUi) S.fx.noite(v);
   S.sujo = true;
 }

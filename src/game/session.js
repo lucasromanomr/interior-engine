@@ -2729,7 +2729,6 @@ function hideWalls(f) {
     g = floorMesh(),
     A = J.andar,
     M = g?.userData.muros;
-  if (g?.userData.teto) g.userData.teto.visible = !!J.vista;
   if (!D?.aberto || !M || !A) return;
   const modo = modoParede(),
     corta = modo === 'cortadas',
@@ -2804,7 +2803,9 @@ function hideWalls(f) {
 /* ---------- Frame update ---------- */
 function updateLighting() {
   const l = [],
-    n = S.fx?.nivel ? S.fx.u.uNoite.value : +!!S.noite;
+    n = S.fx?.nivel ? S.fx.u.uNoite.value : +!!S.noite,
+    indoors = !!S.dentro;
+  J.lightsIndoors = indoors;
   for (const e of J.efeitos.values())
     if (e.luz) {
       const [x, y, z, cor, f] = e.luz,
@@ -2821,7 +2822,7 @@ function updateLighting() {
     }
   // The floor map lights every room. The six existing scene lights add shading
   // to nearby furniture and the player.
-  if (J.iluminacao && S.dentro)
+  if (J.iluminacao && indoors)
     for (const c of J.iluminacao.salas.values()) {
       if (!c.nivel) continue;
       const alcance = Math.min(6, 2 + (0.42 * Math.min(c.sala.largura, c.sala.profundidade)) / 100);
@@ -2839,7 +2840,7 @@ function updateLighting() {
         ]);
       }
     }
-  if (S.noite && !S.dentro?.k)
+  if (S.noite && !indoors)
     for (const s of J.postes || S.solidos)
       if (s.que === 'poste')
         l.push([
@@ -2889,9 +2890,9 @@ function renderFrame(agora = performance.now()) {
   }
   if (J.n % 3 === 0) {
     updatePointer();
-    updateLighting();
     updateLocationLabel();
   }
+  if (J.n % 3 === 0 || J.lightsIndoors !== !!S.dentro) updateLighting();
   updateDoors();
   const i = J.real?.i || closestTarget();
   J.p.fantasma.visible = !S.cam.isPerspectiveCamera;

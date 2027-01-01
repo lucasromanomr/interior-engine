@@ -109,7 +109,7 @@ function generateLayout({
     })),
     objetos: objects,
   };
-  completeLightingLayout(house);
+  completeLightingLayout(house, externalOpenings);
   return { rel: report, casa: house };
 }
 

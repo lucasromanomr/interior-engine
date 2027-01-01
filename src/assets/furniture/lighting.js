@@ -1,8 +1,23 @@
 import * as T from 'three';
+import { addBox } from '../../rendering/mesh-primitives.js';
 import { COLOR_FINISHES, METAL_FINISHES, STONE_FINISHES, WOOD_FINISHES } from './finishes.js';
 import { doubleSidedMaterial, toMeters } from './geometry.js';
 
 const PI = Math.PI;
+
+export function registerStandaloneLightSwitch(catalog) {
+  catalog['modelo-il-interruptor'] ??= {
+    nome: 'Interruptor de luz',
+    apoio: 'parede',
+    medidas: { largura: 8, profundidade: 2.2, altura: 12 },
+    elevacao: 106,
+    materiais: {},
+    criar(mesh) {
+      addBox(mesh, 8, 12, 1.4, 0, 0, -0.4, 'branco', 0.35);
+      addBox(mesh, 4.8, 7, 0.8, 0, 2.5, 0.7, 'grafite', 0.25);
+    },
+  };
+}
 
 export function registerLighting(register, { addMesh }) {
   const addShade = (k, r1, r2, h, x, y, z, mat) => {

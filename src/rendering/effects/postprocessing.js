@@ -362,13 +362,14 @@ export function cria(F) {
           smoothStep(5.6, 6.6, h) * (1 - smoothStep(7.4, 9, h)),
           smoothStep(15.2, 16.8, h) * (1 - smoothStep(18.2, 19.2, h)),
         ),
-        daylight = sol.y > 0 ? 1 - n : 0,
+        // These screen-space sun effects cannot account for cutaway walls.
+        daylight = !S.dentro && sol.y > 0 ? 1 - n : 0,
         c = M.colorGrade.uniforms,
         occlusion = M.ao.uniforms,
         contact = 0.42 * daylight * dryness * q.contact,
         useOcclusion = A.ao > 0 && (q.gtao > 0 || contact > 0.01),
         bloom = A.bloom * q.enhancement,
-        rayStrength = postLevel > 1 ? A.raios * q.sunRays : 0;
+        rayStrength = daylight > 0 && postLevel > 1 ? A.raios * q.sunRays : 0;
 
       // Ambient occlusion and contact shadows.
       if (useOcclusion) {

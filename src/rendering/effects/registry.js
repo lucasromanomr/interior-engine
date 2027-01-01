@@ -105,8 +105,9 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
       uEu: v3(0, -99, 0),
       uNivel: { value: 2 },
     },
-    injeta(shader) {
+    injeta(shader, renderer) {
       for (const k in F.u) shader.uniforms[k] = F.u[k];
+      S.windowLighting.inject(shader, renderer);
     },
     emite(nome, d = {}) {
       for (const [k, m] of Object.entries(F.modulos)) callEffect(k, m, 'evento', nome, d);
@@ -124,9 +125,11 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
   const callAll = (method, ...args) => {
     for (const name in F.modulos) callEffect(name, F.modulos[name], method, ...args);
   };
+  const beforeCompile = T.Material.prototype.onBeforeCompile;
   const attachEffects = () => {
-    T.Material.prototype.onBeforeCompile = function (s) {
-      F.injeta(s);
+    T.Material.prototype.onBeforeCompile = function (shader, renderer) {
+      if (renderer === S.render) F.injeta(shader, renderer);
+      beforeCompile.call(this, shader, renderer);
     };
     F.grupo.name = 'efeitos';
     F.grupo.visible = !standalone;
@@ -770,7 +773,6 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
   if (standalone) {
     // Leave the live renderer on its original path until the panel and modules are ready.
     const { cena, mundo, bairro } = S;
-    const beforeCompile = T.Material.prototype.onBeforeCompile;
     const beforeRender = cena.onBeforeRender;
     const renderShadowMap = R.shadowMap.render;
     const { autoClear, toneMapping } = R;

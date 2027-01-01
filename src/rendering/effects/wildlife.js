@@ -3,6 +3,7 @@
 // Simulation coordinates (x, y) become (x, height, -y) in the scene. Animals and vehicles are modeled facing +x.
 const ROUTE_STEP = 0.5,
   CAR_COUNT = 5,
+  WHEEL_RADIUS = 0.33,
   PIGEON_COUNT = 18,
   FLOCK_SIZE = 40,
   BUTTERFLY_COUNT = 16,
@@ -100,14 +101,14 @@ function buildCarGeometry(T) {
     trim = new GeometryBuilder(T),
     frontLights = new GeometryBuilder(T),
     rearLights = new GeometryBuilder(T),
-    roda = new GeometryBuilder(T);
+    wheels = new GeometryBuilder(T);
   // Build the car body in lengthwise sections with rounded bumpers and beveled shoulders.
-  const corte = ([x, w, b, t]) => {
+  const bodySection = ([x, w, b, t]) => {
     const m = [
       [0.8, b],
       [0.95, b + 0.07],
-      [1, b + (t - b) * 0.5],
-      [0.985, t - 0.13],
+      [0.985, b + (t - b) * 0.36],
+      [1, t - 0.16],
       [0.93, t - 0.045],
       [0.8, t - 0.008],
       [0.35, t + 0.012],
@@ -125,26 +126,25 @@ function buildCarGeometry(T) {
       [-2.13, 0.6, 0.44, 0.8],
       [-2.09, 0.72, 0.34, 0.88],
       [-1.97, 0.81, 0.28, 0.94],
-      [-1.6, 0.855, 0.25, 0.965],
-      [-1, 0.87, 0.23, 0.955],
-      [0, 0.875, 0.23, 0.94],
-      [0.85, 0.87, 0.23, 0.925],
-      [1.3, 0.855, 0.25, 0.88],
-      [1.72, 0.83, 0.27, 0.81],
-      [1.97, 0.77, 0.3, 0.735],
+      [-1.6, 0.87, 0.25, 0.965],
+      [-1, 0.865, 0.26, 0.955],
+      [0.65, 0.865, 0.26, 0.94],
+      [1.3, 0.88, 0.25, 0.9],
+      [1.72, 0.84, 0.27, 0.825],
+      [1.97, 0.77, 0.3, 0.75],
       [2.08, 0.68, 0.35, 0.67],
       [2.12, 0.56, 0.42, 0.6],
-    ].map(corte),
+    ].map(bodySection),
     '#fff',
     null,
     true,
   );
   // Build the cabin from rings in plan view, with painted pillars at the corners and glass on the sides.
-  const plano = (y, x0, x1, w, r) => {
+  const cabinRing = (y, x0, x1, w, r) => {
     const s = [],
       k = 0.7071,
       m0 = x0 + (x1 - x0) * 0.47,
-      m1 = m0 + 0.07;
+      m1 = m0 + 0.085;
     for (const [x, z] of [
       [x1 - r, w],
       [m1, w],
@@ -166,73 +166,102 @@ function buildCarGeometry(T) {
       s.push([x, y, z]);
     return s.reverse();
   };
-  const A = plano(0.9, -1.72, 1.02, 0.775, 0.1),
-    B = plano(1.36, -1.18, 0.27, 0.625, 0.12),
-    n = A.length;
-  const lado = (j) => {
-    const a = A[j],
-      b = A[(j + 1) % n],
-      c = Math.hypot(a[0] - b[0], a[2] - b[2]);
-    return c > 0.3;
+  const beltline = cabinRing(0.9, -1.74, 1.07, 0.775, 0.14),
+    glassBase = cabinRing(0.985, -1.65, 0.94, 0.751, 0.135),
+    roofline = cabinRing(1.36, -1.19, 0.23, 0.625, 0.12),
+    glassBottom = new T.Color('#2c363e'),
+    glassTop = new T.Color('#4c606d'),
+    paneColor = new T.Color();
+  const isPane = (j) => {
+    const a = glassBase[j],
+      b = glassBase[(j + 1) % glassBase.length];
+    return Math.hypot(a[0] - b[0], a[2] - b[2]) > 0.3;
   };
-  glass.addRings([A, B], '#fff', lado);
-  bodywork.addRings([A, B], '#fff', (j) => !lado(j));
-  bodywork.addRings(
-    [B, plano(1.415, -1.1, 0.17, 0.56, 0.12), plano(1.44, -0.8, -0.12, 0.3, 0.1)],
-    '#fff',
-    null,
-    'topo',
+  glass.addRings(
+    [glassBase, roofline],
+    (x, y) => paneColor.copy(glassBottom).lerp(glassTop, clamp((y - 0.985) / 0.375, 0, 1)),
+    isPane,
   );
+  bodywork.addRings([beltline, glassBase], '#fff');
+  bodywork.addRings([glassBase, roofline], '#fff', (j) => !isPane(j));
+  bodywork.addRings([roofline, cabinRing(1.435, -1.09, 0.15, 0.55, 0.12)], '#fff', null, 'topo');
+  const lensBright = new T.Color('#ffffff'),
+    lensShade = new T.Color('#8e8984'),
+    lensColor = new T.Color();
   for (const s of [-1, 1]) {
-    bodywork.addGeometry(
-      new T.SphereGeometry(1, 8, 6),
-      '#fff',
-      new T.Matrix4().makeTranslation(0.72, 0.98, s * 0.93).scale(new T.Vector3(0.07, 0.065, 0.1)),
-    );
-    trim.caixa(-0.35, 0.3, s * 0.855, 1.9, 0.1, 0.06, '#26282b');
-    for (const x of [-1.3, 1.3])
+    bodywork.addSphere(0.72, 0.99, s * 0.88, 0.105, 0.048, 0.115, '#fff', 6);
+    trim.caixa(0.72, 0.955, s * 0.852, 0.075, 0.055, 0.12, '#1d1f21');
+    trim.caixa(0, 0.305, s * 0.843, 1.87, 0.11, 0.06, '#1d1f21');
+    for (const x of [-1.3, 1.3]) {
+      // A recessed dark backing and a slim upper lip suggest a wheel opening without cutting the shell.
       trim.addGeometry(
-        new T.CylinderGeometry(0.385, 0.385, 0.03, 22).rotateX(Math.PI / 2),
+        new T.CircleGeometry(0.368, 16).rotateY(s < 0 ? Math.PI : 0),
         '#17191b',
-        new T.Matrix4().makeTranslation(x, 0.33, s * 0.862),
+        new T.Matrix4().makeTranslation(x, WHEEL_RADIUS, s * 0.887),
       );
-    frontLights.addGeometry(
-      new T.SphereGeometry(1, 10, 6),
-      '#fff',
-      new T.Matrix4()
-        .makeTranslation(2.02, 0.625, s * 0.52)
-        .scale(new T.Vector3(0.125, 0.065, 0.18)),
+      trim.addGeometry(
+        new T.RingGeometry(0.355, 0.39, 10, 1, 0, Math.PI).rotateY(s < 0 ? Math.PI : 0),
+        '#262a2e',
+        new T.Matrix4().makeTranslation(x, WHEEL_RADIUS, s * 0.89),
+      );
+    }
+    trim.addSphere(2.045, 0.642, s * 0.545, 0.105, 0.069, 0.219, '#262a2e', 6);
+    frontLights.addSphere(2.065, 0.646, s * 0.545, 0.1, 0.051, 0.195, '#fff', 8);
+    trim.addSphere(-2.064, 0.765, s * 0.55, 0.093, 0.073, 0.219, '#262a2e', 6);
+    rearLights.addSphere(
+      -2.083,
+      0.769,
+      s * 0.55,
+      0.089,
+      0.053,
+      0.194,
+      (x, y) => lensColor.copy(lensShade).lerp(lensBright, clamp((y - 0.73) / 0.065, 0, 1)),
+      8,
     );
-    rearLights.addGeometry(
-      new T.SphereGeometry(1, 10, 6),
-      '#fff',
-      new T.Matrix4().makeTranslation(-2.05, 0.77, s * 0.56).scale(new T.Vector3(0.1, 0.065, 0.19)),
-    );
-    for (const x of [-0.35, 0.55]) trim.caixa(x, 0.82, s * 0.874, 0.15, 0.022, 0.02, '#8d9296');
+    for (const x of [-0.4, 0.45]) trim.caixa(x, 0.782, s * 0.866, 0.15, 0.023, 0.022, '#b9bdc0');
   }
   trim
-    .caixa(2.1, 0.45, 0, 0.06, 0.13, 0.95, '#1d1f21')
-    .caixa(-2.11, 0.47, 0, 0.05, 0.1, 0.9, '#1d1f21')
-    .caixa(2.135, 0.5, 0, 0.012, 0.1, 0.36, '#e8e8e2')
-    .caixa(-2.14, 0.6, 0, 0.012, 0.11, 0.38, '#e8e8e2');
-  roda
-    .addGeometry(new T.CylinderGeometry(0.33, 0.33, 0.2, 22).rotateX(Math.PI / 2), '#1c1d1f')
-    .addGeometry(new T.CylinderGeometry(0.215, 0.215, 0.215, 18).rotateX(Math.PI / 2), '#6d7276');
-  for (let i = 0; i < 5; i++)
-    roda.addGeometry(
-      new T.BoxGeometry(0.06, 0.2, 0.225),
-      '#c9cdd0',
-      new T.Matrix4()
-        .makeRotationZ((i * TAU) / 5)
-        .multiply(new T.Matrix4().makeTranslation(0, 0.1, 0)),
-    );
+    .caixa(2.105, 0.522, 0, 0.08, 0.106, 0.95, '#1d1f21')
+    .caixa(2.149, 0.55, 0, 0.012, 0.017, 0.86, '#787e81')
+    .caixa(-2.11, 0.473, 0, 0.065, 0.105, 0.93, '#1d1f21')
+    .caixa(2.151, 0.481, 0, 0.012, 0.091, 0.33, '#e8e8e2')
+    .caixa(-2.14, 0.606, 0, 0.012, 0.087, 0.36, '#e8e8e2');
+  wheels.addGeometry(
+    new T.LatheGeometry(
+      [
+        [0.218, -0.108],
+        [0.28, -0.108],
+        [WHEEL_RADIUS, -0.075],
+        [WHEEL_RADIUS, 0.075],
+        [0.28, 0.108],
+        [0.218, 0.108],
+      ].map(([r, z]) => new T.Vector2(r, z)),
+      12,
+    ).rotateX(Math.PI / 2),
+    '#1d1f21',
+  );
+  for (const s of [-1, 1]) {
+    const face = (g, z, color) =>
+      wheels.addGeometry(
+        g.rotateY(s < 0 ? Math.PI : 0),
+        color,
+        new T.Matrix4().makeTranslation(0, 0, s * z),
+      );
+    face(new T.CircleGeometry(0.219, 12), 0.109, '#393d41');
+    face(new T.RingGeometry(0.18, 0.22, 12), 0.114, '#b9bdc0');
+    face(new T.CircleGeometry(0.063, 8), 0.116, '#b9bdc0');
+    for (let i = 0; i < 5; i++) {
+      const spoke = new T.PlaneGeometry(0.049, 0.132).translate(0, 0.117, 0).rotateZ((i * TAU) / 5);
+      face(spoke, 0.114, '#b9bdc0');
+    }
+  }
   return {
     bodywork: bodywork.finish(),
     glass: glass.finish(),
     trim: trim.finish(),
     frontLights: frontLights.finish(),
     rearLights: rearLights.finish(),
-    roda: roda.finish(),
+    wheels: wheels.finish(),
   };
 }
 // The bird has a one-meter wingspan before instance scaling.
@@ -639,21 +668,28 @@ export function cria(F) {
       clearcoatRoughness: 0.12,
     }),
     trimMaterial = new T.MeshStandardMaterial({ roughness: 0.7, vertexColors: true }),
-    glass = new T.MeshStandardMaterial({ color: '#1c262d', roughness: 0.1, metalness: 0.3 }),
-    brilho = () => new T.MeshBasicMaterial();
+    glass = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.15 }),
+    lampMaterial = new T.MeshBasicMaterial({ vertexColors: true });
   const bodywork = inst(G.bodywork, paintMaterial, CAR_COUNT, carGroup),
     vid = inst(G.glass, glass, CAR_COUNT, carGroup),
     esc = inst(G.trim, trimMaterial, CAR_COUNT, carGroup),
-    farol = inst(G.frontLights, brilho(), CAR_COUNT, carGroup),
-    lanterna = inst(G.rearLights, brilho(), CAR_COUNT, carGroup),
-    rodas = inst(G.roda, trimMaterial, CAR_COUNT * 4, carGroup);
+    farol = inst(G.frontLights, lampMaterial, CAR_COUNT, carGroup),
+    lanterna = inst(G.rearLights, lampMaterial, CAR_COUNT, carGroup),
+    rodas = inst(G.wheels, trimMaterial, CAR_COUNT * 4, carGroup),
+    carBodyMeshes = [bodywork, vid, esc, farol, lanterna],
+    headlightOff = new T.Color('#f3efdc'),
+    headlightOn = new T.Color(5, 4.5, 3.6),
+    taillightOff = new T.Color('#a32b28'),
+    brakeLightOn = new T.Color(3.6, 0.2, 0.13);
   ['#b8402f', '#e9e6dd', '#3d6a86', '#d2a03c', '#5b6a5a', '#8c9196']
     .slice(0, CAR_COUNT)
     .forEach((c, i) => {
       bodywork.setColorAt(i, scratchColor.set(c));
-      farol.setColorAt(i, scratchColor);
-      lanterna.setColorAt(i, scratchColor);
+      farol.setColorAt(i, headlightOff);
+      lanterna.setColorAt(i, taillightOff);
     });
+  farol.instanceColor.setUsage(T.DynamicDrawUsage);
+  lanterna.instanceColor.setUsage(T.DynamicDrawUsage);
   // Draw shadow decals and headlight beams on canvas.
   const drawTexture = (l, a, f) => {
     const c = document.createElement('canvas');
@@ -729,6 +765,8 @@ export function cria(F) {
       vp: 0,
       rola: 0,
       roda: 0,
+      wheelOriginValid: false,
+      brakeGlow: 0,
       alto: [1, 1.09, 0.98, 1.02, 1.12][i % 5],
       x: 0,
       y: 0,
@@ -745,6 +783,7 @@ export function cria(F) {
     cars.forEach((c, i) => {
       c.s = 20 + (i * route.L) / n;
       c.v = 5;
+      c.wheelOriginValid = false;
     });
   };
   let shadowCount = 0;
@@ -796,21 +835,31 @@ export function cria(F) {
         c.a = Math.max(c.a, 0) * 0.5;
       }
       if (folga < -0.4) c.v = 0;
-      c.s = (c.s + c.v * dt) % L;
-      c.roda -= (c.v * dt) / 0.33;
+      const routeTravel = c.v * dt;
+      c.s = (c.s + routeTravel) % L;
       positionAt(c.s + 1.3, pa);
       positionAt(c.s - 1.3, pb);
       const g = Math.atan2(pa[1] - pb[1], pa[0] - pb[0]),
-        curva = wrapAngle(g - c.g) / Math.max(dt, 0.001);
+        curva = wrapAngle(g - c.g) / Math.max(dt, 0.001),
+        x = (pa[0] + pb[0]) / 2,
+        y = (pa[1] + pb[1]) / 2;
+      // Follow the rendered center through bends and across the loop seam. A route rebuild or
+      // quality change can relocate a car, so use only this frame's route step after a reset.
+      if (routeTravel > 0) {
+        const travel = c.wheelOriginValid ? Math.hypot(x - c.x, y - c.y) : routeTravel;
+        c.roda = (c.roda - travel / WHEEL_RADIUS) % TAU;
+      }
+      c.wheelOriginValid = true;
       c.g = g;
-      c.x = (pa[0] + pb[0]) / 2;
-      c.y = (pa[1] + pb[1]) / 2;
+      c.x = x;
+      c.y = y;
       // Acceleration drives a damped suspension spring.
       const pux = clamp(c.a, -6, 3) * 0.0105;
       c.vp += ((pux - c.pitch) * 95 - c.vp * 9) * dt;
       c.pitch += c.vp * dt;
       c.rola += (clamp(curva * c.v * 0.008, -0.05, 0.05) - c.rola) * Math.min(1, dt * 5);
       c.freio = c.a < -0.7 || c.v < 0.05;
+      c.brakeGlow += ((c.freio ? 1 : 0) - c.brakeGlow) * Math.min(1, dt * (c.freio ? 22 : 9));
       const cs = Math.cos(g),
         sn = Math.sin(g);
       if ((c.fumo -= dt) < 0 && ((c.a < -3.4 && c.v > 1.5) || (arranca && c.parado > 1))) {
@@ -827,20 +876,25 @@ export function cria(F) {
       aux.rotation.set(c.rola, g, c.pitch);
       aux.scale.set(1, c.alto, 1);
       aux.updateMatrix();
-      for (const m of [bodywork, vid, esc, farol, lanterna]) m.setMatrixAt(i, aux.matrix);
+      for (const m of carBodyMeshes) m.setMatrixAt(i, aux.matrix);
       const vira = clamp((curva * 2.6) / Math.max(2, c.v), -0.5, 0.5);
       aux.scale.set(1, 1, 1);
       for (let w = 0; w < 4; w++) {
         const X = w < 2 ? 1.3 : -1.3,
           Z = w % 2 ? 0.79 : -0.79;
-        aux.position.set(c.x + cs * X + sn * Z, 0.33, -(c.y + sn * X - cs * Z));
+        aux.position.set(c.x + cs * X + sn * Z, WHEEL_RADIUS, -(c.y + sn * X - cs * Z));
         aux.rotation.set(0, g + (w < 2 ? vira : 0), c.roda);
         aux.updateMatrix();
         rodas.setMatrixAt(i * 4 + w, aux.matrix);
       }
-      farol.setColorAt(i, scratchColor.setRGB(0.82, 0.82, 0.78).lerp(headlightColor, aceso));
-      const v = c.freio ? 3.6 : 0.3 + aceso * 1.5;
-      lanterna.setColorAt(i, scratchColor.setRGB(v, v * 0.07, v * 0.05));
+      farol.setColorAt(i, scratchColor.copy(headlightOff).lerp(headlightOn, aceso));
+      lanterna.setColorAt(
+        i,
+        scratchColor
+          .copy(taillightOff)
+          .multiplyScalar(1 + 3 * aceso)
+          .lerp(brakeLightOn, c.brakeGlow),
+      );
       addShadow(c.x, 0.02, c.y, g, 5.5, 2.75);
       aux.position.set(c.x + cs * 6.4, 0.035, -(c.y + sn * 6.4));
       aux.rotation.set(0, g, 0);
@@ -850,11 +904,10 @@ export function cria(F) {
     }
     headlightBeams.visible = aceso > 0.02;
     headlightBeams.material.opacity = aceso * 0.55;
-    for (const m of [bodywork, vid, esc, farol, lanterna, rodas, headlightBeams])
-      m.instanceMatrix.needsUpdate = true;
+    for (const m of carBodyMeshes) m.instanceMatrix.needsUpdate = true;
+    rodas.instanceMatrix.needsUpdate = headlightBeams.instanceMatrix.needsUpdate = true;
     farol.instanceColor.needsUpdate = lanterna.instanceColor.needsUpdate = true;
   }
-  const headlightColor = new T.Color(5, 4.5, 3.6);
 
   /* Animate wings in the vertex shader. aVida holds phase, frequency, amplitude, and wing closure */
   const attachWingAnimation = (o, insect) => {
@@ -1345,6 +1398,7 @@ export function cria(F) {
       solidos = S.solidos;
       route = buildRoute();
       if (!L) initializeCars();
+      else for (const c of cars) c.wheelOriginValid = false;
       M.forEach((m) => {
         pickLandingSpot(pigeonGroups[m.b].onde, m);
         [m.x, m.y, m.h] = m.para;

@@ -68,6 +68,7 @@ class Character {
     this.g.name = 'personagem';
     this.mats = {};
     this.stridePhase = 0;
+    this.previousRoot = new T.Vector3();
     this.t = 0;
     this.pose = 'parado';
     this.vel = 0;
@@ -221,21 +222,27 @@ class Character {
       13,
       dt,
     );
-    this.vel += (vel - this.vel) * (1 - Math.exp(-14 * dt));
+    const root = this.g.position,
+      previousRoot = this.previousRoot,
+      distance = Math.hypot(root.x - previousRoot.x, root.z - previousRoot.z),
+      rootJump =
+        distance > Math.max(0.22, vel * dt * 2 + 0.05) || Math.abs(root.y - previousRoot.y) > 0.4,
+      canWalk = !this.deitado && (p === 'parado' || p === 'segura'),
+      resetContacts = rootJump || !this.wasGroundPose,
+      traveled = canWalk && !rootJump && vel > 0 ? distance : 0,
+      speed = dt > 0 ? traveled / dt : 0;
+    previousRoot.copy(root);
+    this.wasGroundPose = canWalk;
+    this.vel = rootJump ? 0 : T.MathUtils.damp(this.vel, speed, 14, dt);
     const v = this.vel,
-      canWalk = p === 'parado' || p === 'segura',
       walkBlend = canWalk ? smooth(v / 1.1) : 0,
-      runBlend = smooth((v - 2.6) / 2);
-    // Advance the stride by distance to prevent foot sliding.
-    if (walkBlend > 0.001) {
-      this.stridePhase +=
-        (dt * v) / T.MathUtils.lerp(STRIDE_LENGTH.andar, STRIDE_LENGTH.correr, runBlend);
-      const l = Math.floor(this.stridePhase * 2);
-      if (l !== this.lastFootfall && vel > 0.15) {
-        this.lastFootfall = l;
-        this.pisou?.(runBlend);
-      }
-    } else this.stridePhase = 0;
+      runBlend = smooth((v - 2.6) / 2),
+      previousPhase = this.stridePhase;
+    // The navigation path drives the gait. Keep phase through a stop while the blend settles.
+    this.stridePhase +=
+      traveled / T.MathUtils.lerp(STRIDE_LENGTH.andar, STRIDE_LENGTH.correr, runBlend);
+    if (speed > 0.15 && Math.floor(this.stridePhase * 2) > Math.floor(previousPhase * 2))
+      this.pisou?.(runBlend);
     for (const n in STRIDE_LENGTH)
       this.clips[n].time = (this.stridePhase % 1) * this.clips[n].getClip().duration;
     // After standing still, cycle through looking around, shifting weight, scratching, and stretching.
@@ -297,9 +304,10 @@ class Character {
     const e = new T.Euler(),
       q = new T.Quaternion(),
       rotateBone = (o, x, y, z) => o.quaternion.multiply(q.setFromEuler(e.set(x, y, z)));
-    const braking = canWalk ? this.spring('freio', clamp((vel - v) / 5, -1, 1), 16, dt) : 0;
-    rotateBone(this.spine, braking * 0.2, yaw * 0.24, -turnRate * walkBlend * 0.045);
-    rotateBone(this.head, pitch, yaw * 0.62, turnRate * walkBlend * 0.02);
+    const braking = this.spring('freio', canWalk ? clamp((speed - v) / 5, -1, 1) : 0, 16, dt),
+      turnLean = clamp(turnRate * 0.026, -0.09, 0.09) * walkBlend;
+    rotateBone(this.spine, canWalk ? braking * 0.2 : 0, yaw * 0.24, -turnLean);
+    rotateBone(this.head, pitch, yaw * 0.62, turnLean * 0.4);
     if (this.item && canWalk) {
       const [, { o, c }] = this.arms;
       o.quaternion.slerp(q.setFromAxisAngle(X_AXIS, -0.56), walkBlend);
@@ -322,7 +330,7 @@ class Character {
         0,
       );
     }
-    if (canWalk) adjustFeet(this, dt);
+    if (canWalk) adjustFeet(this, dt, walkBlend, runBlend, resetContacts);
     this.fantasma.polygonOffsetUnits = ['parado', 'nada'].includes(this.pose) ? -15000 : -23000; // Use a larger offset during seated and lying poses so the furniture does not occlude the character silhouette.
   }
 }

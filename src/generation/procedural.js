@@ -1,5 +1,5 @@
 // Deterministic procedural entry points for rooms, houses and buildings.
-import { gera as furnish } from './index.js';
+import { gera as furnish, completaIluminacao as completeLightingLayout } from './index.js';
 import { montaAndar as assemblePresetFloor } from './building-assembly.js';
 import { createSeededRandom } from './templates/seeded-random.js';
 import {
@@ -845,7 +845,15 @@ export async function geraPredio(parameters, reportProgress = async () => {}) {
     stack.push(1 + Math.floor((i * floorTypeCount) / parameters.andares));
   await reportProgress('Empilhando os andares…');
 
+  const room = {
+    largura: 1000,
+    profundidade: 1000,
+    altura: 270,
+    piso: 'carvalho',
+    parede: 'claro',
+  };
   const floors = [groundFloor, ...floorTypes.map(({ largura, rel, ...floor }) => floor)];
+  for (const floor of floors) completeLightingLayout({ ...floor, comodo: room });
   const activeIndex = stack.length - 1;
   const activeFloor = floors[stack[activeIndex]];
   const { salas, objetos } = activeFloor;
@@ -856,7 +864,7 @@ export async function geraPredio(parameters, reportProgress = async () => {}) {
       versao: 3,
       estilo: 'atlas',
       nome: `Prédio gerado: ${parameters.andares} ${parameters.andares === 1 ? 'andar' : 'andares'}`,
-      comodo: { largura: 1000, profundidade: 1000, altura: 270, piso: 'carvalho', parede: 'claro' },
+      comodo: room,
       salas,
       objetos,
       predio: { tipos: floors, pilha: stack, andar: activeIndex },

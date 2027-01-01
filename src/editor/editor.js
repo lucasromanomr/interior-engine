@@ -28,9 +28,10 @@ import { CASAS } from '../generation/templates/houses.js';
 import { comLeve } from '../assets/furniture.js';
 import * as MODELOS from '../assets/model-loader.js';
 import { PREDIOS, ANDARES, PE, montaPredio, montaAndar } from '../generation/building-assembly.js';
+import { completaIluminacao } from '../generation/index.js';
 import { TEMAS, TIPOS, geraComodo, geraCasa, geraPredio } from '../generation/procedural.js';
 import { PISOS, PAREDES } from '../assets/styles.js';
-import { createFloorMeshes } from './floor-mesh.js';
+import { createFloorMeshes, isCeilingLight } from './floor-mesh.js';
 import { zip } from '../persistence/zip.js';
 import { createHistory } from './history.js';
 import {
@@ -473,13 +474,12 @@ function isObjectVisible(o) {
   if (o.id === selectedId) return true;
   const M = MODULOS[o.modulo],
     C = roomOf(o);
+  if (M.apoio === 'teto') return !hasRooms() || !!focusedRoomId || isCeilingLight(o);
   if (!usesCutaway()) {
-    if (M.apoio === 'teto') return !hasRooms() || !!focusedRoomId;
     const k = wallOf(o);
     return !k || !loweredWalls.has(k);
   }
   if (isWallMounted(o)) return isTallWall(C, o.giro);
-  if (M.apoio === 'teto') return !hasRooms() || !!focusedRoomId;
   if (M.apoio !== 'alto') return true;
   const l = bounds(o);
   return !(
@@ -1115,7 +1115,9 @@ function pickObject() {
     cx.max.set(c[1] / 100, c[3] / 100, c[5] / 100);
     return raycaster.ray.intersectBox(cx, p);
   };
-  for (const o of activeProject.objetos)
+  for (const o of activeProject.objetos) {
+    // Overhead lights can overlap furniture in the overview. Edit them in the open room.
+    if (hasRooms() && !focusedRoomId && o.id !== selectedId && isCeilingLight(o)) continue;
     if (seenObjects.get(o.id)?.g.visible && testa(bounds(o)))
       for (const c of collisionBoxes(o))
         if (testa(c)) {
@@ -1125,6 +1127,7 @@ function pickObject() {
             r = { id: o.id, x: p.x * 100, y: p.z * 100, z: p.y * 100 };
           }
         }
+  }
   return r;
 }
 function moveObject(o, dx, dy, dz, livre) {
@@ -1769,6 +1772,7 @@ function buildingInspector(cx, m2) {
     editFloorStack((p) => {
       const v = p.tipos[p.pilha[k]],
         n = montaAndar(id);
+      completaIluminacao({ ...n, comodo: activeProject.comodo });
       v.salas = activeProject.salas;
       v.objetos = activeProject.objetos;
       activeProject.salas = n.salas;
@@ -2335,19 +2339,17 @@ function openPreset(n) {
   selectedId = focusedRoomId = openApartmentId = null;
   pan.set(0, 0);
   zoom = 1;
-  restoreSnapshot(
-    JSON.stringify(
-      sanitizeProject(
-        n === 'Atlas'
-          ? atlas()
-          : PREDIOS[n]
-            ? montaPredio(n)
-            : CASAS[n]
-              ? CASAS[n]()
-              : PRONTOS[n](),
-      ),
-    ),
+  const project = sanitizeProject(
+    n === 'Atlas' ? atlas() : PREDIOS[n] ? montaPredio(n) : CASAS[n] ? CASAS[n]() : PRONTOS[n](),
   );
+  if (n !== 'Atlas') {
+    completaIluminacao(project);
+    for (const type of project.predio?.tipos || []) {
+      // The active floor type stores its layout at the project root.
+      if (type.salas) completaIluminacao({ ...type, comodo: project.comodo });
+    }
+  }
+  restoreSnapshot(JSON.stringify(project));
   updateInspector();
   recordHistory(a);
   updateButtons();

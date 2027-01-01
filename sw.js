@@ -1,5 +1,5 @@
 // Keep the scope at the site root, including deployments below a Pages prefix.
-const cacheName = 'interiores-v4';
+const cacheName = 'interiores-v5';
 const shell = [
   './',
   'celular.html',
@@ -103,6 +103,9 @@ const shell = [
   'src/rendering/lighting/room-light-map.js',
   'src/rendering/lighting/shadows.js',
   'src/rendering/lighting/sky.js',
+  'src/rendering/lighting/window-layout.js',
+  'src/rendering/lighting/window-lighting.js',
+  'src/rendering/lighting/window-shader.js',
   'src/rendering/lod.js',
   'src/rendering/materials/style-materials.js',
   'src/rendering/mesh-batching.js',

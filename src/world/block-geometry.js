@@ -873,6 +873,245 @@ const CAR_COLORS = [
   '#34537e',
   '#d8d3c4',
 ];
+const CAR_GLASS = '#2c363e',
+  CAR_DARK = '#1d1f21',
+  CAR_RIM = '#b9bdc0';
+
+function carBody(P, paint, length, width, rear, front, axles) {
+  // Stations share the same shoulder height between the two bumper corners.
+  const stations = [
+    [-length + 0.004, 0.66, 0.58, 0.68],
+    [-length + 0.23, width, 0.72, 0.86],
+    [rear, width, 0.72, 0.93],
+    [front, width, 0.72, 0.93],
+    [length - 0.22, width, 0.72, 0.77],
+    [length - 0.004, 0.64, 0.54, 0.66],
+  ];
+  const arch = CAR_WHEEL_ARCH,
+    sill = 0.32,
+    shoulder = ([u, w, z], side) => [u, side * w, z],
+    deck = ([u, w, , z], side) => [u, side * (w - 0.09), z];
+
+  for (let i = 1; i < stations.length; i++) {
+    const a = stations[i - 1],
+      b = stations[i];
+    P.quad(paint, deck(a, -1), deck(b, -1), deck(b, 1), deck(a, 1));
+    P.quad(paint, shoulder(a, -1), shoulder(b, -1), deck(b, -1), deck(a, -1));
+    P.quad(paint, shoulder(b, 1), shoulder(a, 1), deck(a, 1), deck(b, 1));
+  }
+
+  const nose = stations.at(-1),
+    tail = stations[0],
+    lower = ([u, w], side) => [u, side * w, sill];
+  P.quad(paint, lower(nose, -1), lower(nose, 1), shoulder(nose, 1), shoulder(nose, -1));
+  P.quad(paint, shoulder(nose, -1), shoulder(nose, 1), deck(nose, 1), deck(nose, -1));
+  P.quad(paint, lower(tail, 1), lower(tail, -1), shoulder(tail, -1), shoulder(tail, 1));
+  P.quad(paint, shoulder(tail, 1), shoulder(tail, -1), deck(tail, -1), deck(tail, 1));
+
+  for (const side of [-1, 1]) {
+    const quad = (color, ...points) => P.quad(color, ...(side > 0 ? points : points.reverse()));
+    const archEdge = (u, [dx, dz], w) => [u + dx, side * w, sill + dz];
+    const outer = (u, z) => [u, side * width, z];
+    quad(
+      paint,
+      lower(tail, side),
+      shoulder(tail, side),
+      shoulder(stations[1], side),
+      lower(stations[1], side),
+    );
+    quad(
+      paint,
+      lower(stations[4], side),
+      shoulder(stations[4], side),
+      shoulder(nose, side),
+      lower(nose, side),
+    );
+
+    let previous = stations[1][0];
+    for (const axle of axles) {
+      const start = axle + arch[0][0];
+      const rocker = previous === stations[1][0] ? sill : sill + 0.07;
+      quad(
+        paint,
+        outer(previous, rocker),
+        outer(previous, 0.72),
+        outer(start, 0.72),
+        outer(start, rocker),
+      );
+      if (rocker > sill)
+        quad(
+          CAR_DARK,
+          outer(previous, sill),
+          outer(previous, rocker),
+          outer(start, rocker),
+          outer(start, sill),
+        );
+      for (let i = 1; i < arch.length; i++) {
+        const a = arch[i - 1],
+          b = arch[i],
+          left = archEdge(axle, a, width),
+          right = archEdge(axle, b, width);
+        quad(paint, left, outer(left[0], 0.72), outer(right[0], 0.72), right);
+        quad(
+          CAR_DARK,
+          left,
+          right,
+          archEdge(axle, b, width - 0.22),
+          archEdge(axle, a, width - 0.22),
+        );
+      }
+      previous = axle + arch.at(-1)[0];
+    }
+    const end = stations[4][0];
+    quad(paint, outer(previous, sill), outer(previous, 0.72), outer(end, 0.72), outer(end, sill));
+  }
+}
+
+function carCabin(P, paint, rear, front, roofRear, roofFront, height, roofWidth) {
+  const ring = (back, nose, w, z) => [
+    [back, -w, z],
+    [nose, -w, z],
+    [nose, w, z],
+    [back, w, z],
+  ];
+  const belt = ring(rear, front, 0.72, 0.93),
+    eaves = ring(roofRear, roofFront, roofWidth, height - 0.065),
+    roof = ring(roofRear + 0.055, roofFront - 0.065, roofWidth - 0.065, height);
+
+  for (let i = 0; i < belt.length; i++) {
+    const j = (i + 1) % belt.length;
+    P.quad(paint, belt[i], belt[j], eaves[j], eaves[i]);
+    P.quad(paint, eaves[i], eaves[j], roof[j], roof[i]);
+
+    // Inset each pane within its sloped face. Leave the painted pillars exposed.
+    const panePoint = (u, v) =>
+      belt[i].map((a, k) => {
+        const bottom = a + (belt[j][k] - a) * u,
+          top = eaves[i][k] + (eaves[j][k] - eaves[i][k]) * u;
+        return bottom + (top - bottom) * v;
+      });
+    const offset = [
+      [0, -0.006, 0],
+      [0.006, 0, 0],
+      [0, 0.006, 0],
+      [-0.006, 0, 0],
+    ][i];
+    const glass = (u, v) => panePoint(u, v).map((a, k) => a + offset[k]);
+    const panes =
+      i % 2
+        ? [[0.09, 0.91]]
+        : [
+            [0.05, 0.47],
+            [0.51, 0.95],
+          ];
+    for (const [a, b] of panes) {
+      P.quad(CAR_GLASS, glass(a, 0.1), glass(b, 0.1), glass(b, 0.92), glass(a, 0.92));
+    }
+  }
+  P.quad(paint, ...roof);
+}
+
+const CAR_WHEEL_RING = [
+  [1, 0],
+  [Math.SQRT1_2, Math.SQRT1_2],
+  [0, 1],
+  [-Math.SQRT1_2, Math.SQRT1_2],
+  [-1, 0],
+  [-Math.SQRT1_2, -Math.SQRT1_2],
+  [0, -1],
+  [Math.SQRT1_2, -Math.SQRT1_2],
+];
+const CAR_WHEEL_ARCH = CAR_WHEEL_RING.slice(0, 5)
+  .reverse()
+  .map(([u, z]) => [u * 0.35, z * 0.35]);
+
+function carWheel(P, axle, width, side) {
+  const ring = (radius, w) =>
+    CAR_WHEEL_RING.map(([u, z]) => [axle + radius * u, w * side, 0.32 + radius * z]);
+  const tread = ring(0.32, width - 0.19),
+    tire = ring(0.31, width - 0.02),
+    rim = ring(0.177, width - 0.009),
+    tireCenter = [axle, side * (width - 0.02), 0.32],
+    hub = [axle, side * (width - 0.009), 0.32];
+  const tri = (color, ...points) => P.tri(color, ...(side > 0 ? points : points.reverse()));
+  const quad = (color, ...points) => P.quad(color, ...(side > 0 ? points : points.reverse()));
+  for (let i = 0; i < tire.length; i++) {
+    const j = (i + 1) % tire.length;
+    quad(CAR_DARK, tire[i], tire[j], tread[j], tread[i]);
+    tri(CAR_DARK, tireCenter, tire[j], tire[i]);
+    tri(CAR_RIM, hub, rim[j], rim[i]);
+  }
+  // Four recessed-looking pockets pick out the spokes in the silver rim.
+  const pocket = (i, radius) => {
+    const [u, z] = CAR_WHEEL_RING[i % CAR_WHEEL_RING.length];
+    return [axle + radius * u, side * (width - 0.006), 0.32 + radius * z];
+  };
+  for (let i = 0; i < rim.length; i += 2) {
+    tri(CAR_DARK, pocket(i + 1, 0.065), pocket(i + 2, 0.139), pocket(i, 0.139));
+  }
+}
+
+function carDetails(P, paint, length, rear, front, width) {
+  const fascia = (color, side, a, b, bottom, top) => {
+    const u = side * length,
+      face = [
+        [u, a, bottom],
+        [u, b, bottom],
+        [u, b, top],
+        [u, a, top],
+      ];
+    P.quad(color, ...(side > 0 ? face : face.reverse()));
+  };
+  for (const [a, b] of [
+    [-0.56, -0.29],
+    [0.29, 0.56],
+  ]) {
+    fascia('#f3efdc', 1, a, b, 0.554, 0.62);
+    fascia('#a32b28', -1, a, b, 0.592, 0.661);
+  }
+  fascia(CAR_DARK, 1, -0.26, 0.26, 0.555, 0.607);
+  for (const side of [-1, 1]) {
+    fascia(CAR_DARK, side, -0.49, 0.49, 0.372, 0.445);
+    // Plates sit above the lower bumper trim.
+    fascia(CAR_RIM, side, -0.14, 0.14, 0.468, 0.529);
+
+    const doorJoint = (rear + front) / 2,
+      rearHandle = Math.max(rear + 0.15, -length * 0.62 + 0.38);
+    const doorDetail = (color, a, b, bottom, top) => {
+      const w = side * width,
+        face = [
+          [a, w, bottom],
+          [a, w, top],
+          [b, w, top],
+          [b, w, bottom],
+        ];
+      P.quad(color, ...(side > 0 ? face : face.reverse()));
+    };
+    doorDetail(CAR_DARK, doorJoint - 0.008, doorJoint + 0.008, 0.427, 0.711);
+    for (const u of [rearHandle, doorJoint + 0.15])
+      doorDetail(CAR_RIM, u - 0.055, u + 0.055, 0.656, 0.68);
+
+    const u = front - 0.19,
+      inner = side * 0.66,
+      outer = side * width;
+    const mirror = [
+      [u - 0.07, inner, 1.025],
+      [u + 0.09, inner, 1.045],
+      [u + 0.035, outer, 1.035],
+      [u - 0.05, outer, 1.09],
+    ];
+    for (const [color, a, b, c] of [
+      [paint, 0, 2, 1],
+      [paint, 0, 1, 3],
+      [paint, 1, 2, 3],
+      [CAR_GLASS, 2, 0, 3],
+    ]) {
+      const face = [mirror[a], mirror[b], mirror[c]];
+      P.tri(color, ...(side > 0 ? face : face.reverse()));
+    }
+  }
+}
+
 export function carro(P, R, x, y, ang, h = 0) {
   const cor = R.um(CAR_COLORS),
     c = Math.cos(ang),
@@ -890,97 +1129,27 @@ export function carro(P, R, x, y, ang, h = 0) {
     A,
     h,
   });
-  const V = '#2c363e',
-    pt = (u, w, z) => [x + c * u - s * w, y + s * u + c * w, h + z];
-  const ext = (cor, pf, w, topo) => {
-    pf.forEach((a, i) => {
-      const b = pf[(i + 1) % pf.length];
-      P.quad(
-        topo?.[i] || cor,
-        pt(a[0], w, a[1]),
-        pt(b[0], w, b[1]),
-        pt(b[0], -w, b[1]),
-        pt(a[0], -w, a[1]),
-      );
-    });
-    for (const f of T.ShapeUtils.triangulateShape(
-      pf.map((a) => new T.Vector2(...a)),
-      [],
-    )) {
-      P.tri(cor, ...f.map((i) => pt(pf[i][0], -w, pf[i][1])));
-      P.tri(
-        cor,
-        ...f
-          .slice()
-          .reverse()
-          .map((i) => pt(pf[i][0], w, pf[i][1])),
-      );
-    }
-  };
-  ext(
-    cor,
-    [
-      [-L, 0.28],
-      [L, 0.28],
-      [L + 0.05, 0.62],
-      [L - 0.12, 0.82],
-      [L * 0.45, 0.95],
-      [-L + 0.1, 0.98],
-      [-L, 0.7],
-    ],
-    W,
-  );
-  ext(
-    V,
-    [
-      [-L + 0.12, 0.95],
-      [L * 0.48, 0.93],
-      [L * 0.1, A],
-      [suv ? -L + 0.35 : -L * 0.55, A],
-    ],
-    W - 0.1,
-    { 2: cor },
-  );
-  for (const u of [-L * 0.62, L * 0.62])
-    for (const w of [-1, 1])
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * 6.283,
-          b = ((i + 1) / 8) * 6.283,
-          k = w * (W + 0.02),
-          q = [
-            pt(u, k, 0.32),
-            pt(u + Math.cos(a) * 0.32, k, 0.32 + Math.sin(a) * 0.32),
-            pt(u + Math.cos(b) * 0.32, k, 0.32 + Math.sin(b) * 0.32),
-          ];
-        P.tri('#1d1f21', ...(w > 0 ? [q[0], q[2], q[1]] : q));
-        const m = q.map((_, j) =>
-          j
-            ? pt(
-                u + Math.cos(j > 1 ? b : a) * 0.17,
-                w * (W + 0.03),
-                0.32 + Math.sin(j > 1 ? b : a) * 0.17,
-              )
-            : pt(u, w * (W + 0.03), 0.32),
-        );
-        P.tri('#b9bdc0', ...(w > 0 ? [m[0], m[2], m[1]] : m));
-      }
-  for (const w of [-0.6, 0.6]) {
-    P.quad(
-      '#f3efdc',
-      pt(L + 0.05, w - 0.18, 0.6),
-      pt(L + 0.05, w + 0.18, 0.6),
-      pt(L + 0.02, w + 0.18, 0.72),
-      pt(L + 0.02, w - 0.18, 0.72),
-    );
-    P.quad(
-      '#a32b28',
-      pt(-L - 0.01, w + 0.15, 0.62),
-      pt(-L - 0.01, w - 0.15, 0.62),
-      pt(-L + 0.01, w - 0.15, 0.76),
-      pt(-L + 0.01, w + 0.15, 0.76),
-    );
+  const hatchback = !suv && L < 2.04,
+    rear = L * (suv ? -0.82 : hatchback ? -0.76 : -0.52),
+    front = L * (suv ? 0.39 : 0.46),
+    roofRear = rear + (suv || hatchback ? 0.27 : 0.51),
+    roofFront = front - (suv ? 0.51 : 0.63),
+    axles = [-L * 0.62, L * 0.62];
+
+  // All modules share the same local coordinates and publish into the existing material batches.
+  const point = ([u, w, z]) => [x + c * u - s * w, y + s * u + c * w, h + z],
+    local = {
+      tri: (color, ...points) => P.tri(color, ...points.map(point)),
+      quad: (color, ...points) => P.quad(color, ...points.map(point)),
+    };
+  carBody(local, cor, L, W - 0.004, rear, front, axles);
+  carCabin(local, cor, rear, front, roofRear, roofFront, A, suv ? 0.65 : 0.59);
+  for (const axle of axles) {
+    for (const side of [-1, 1]) carWheel(local, axle, W, side);
   }
+  carDetails(local, cor, L, rear, front, W);
 }
+
 function roundCorners(p, r) {
   const s = [];
   p.forEach((b, i) => {
