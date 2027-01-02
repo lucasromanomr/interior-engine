@@ -29,7 +29,6 @@ const effectPaths = {
 // the interior editor, which shares Three.js and has no fog.
 // S.cam can switch between orthographic and perspective cameras at any time.
 import * as T from 'three';
-import { cede } from '../../workers/pool.js';
 import { createFrameMetrics } from './metrics.js';
 import {
   hasPreset,
@@ -148,39 +147,51 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
   };
   // Present one precompiled frame without effects while modules initialize.
   const R = S.render,
-    parallelCompile = !!gl.getExtension('KHR_parallel_shader_compile'),
-    shaderPending = {},
-    compiledPrograms = new WeakSet();
-  let initialFrame = null,
-    environmentGenerator = null;
+    parallelCompile = R.extensions.has('KHR_parallel_shader_compile');
+
+  async function compileForView(root, target, localClipping = R.localClippingEnabled) {
+    const previousTarget = R.getRenderTarget(),
+      previousFace = R.getActiveCubeFace(),
+      previousMip = R.getActiveMipmapLevel(),
+      previousClipping = R.localClippingEnabled;
+    try {
+      R.setRenderTarget(target);
+      R.localClippingEnabled = localClipping;
+      // compileAsync queues the programs synchronously before polling their readiness.
+      // Restore the live frame's state as soon as that queue has been submitted.
+      return root === S.cena ? R.compileAsync(root, S.cam) : R.compileAsync(root, S.cam, S.cena);
+    } finally {
+      R.localClippingEnabled = previousClipping;
+      R.setRenderTarget(previousTarget, previousFace, previousMip);
+    }
+  }
+
+  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  let initialFrame;
   if (!standalone) R.debug.checkShaderErrors = url.has('depura');
   if (parallelCompile && !standalone) {
-    skipPendingPrograms();
-    environmentGenerator = new T.PMREMGenerator(R);
-    preparePrograms(
-      collectPrograms(
-        () => environmentGenerator.fromScene(new T.Scene(), 0.02, 0.1, 50).dispose(),
-        null,
-      ),
-    ).catch(() => {}); // Warm up the environment shaders the sky needs on its first frame.
-    F.desenha = () => {
-      initialFrame ||= preparePrograms(collectPrograms(() => R.render(S.cena, S.cam), []))
-        .catch(() => {})
-        .then(() => {
-          const v = F.grupo.visible;
-          F.grupo.visible = false;
+    const visible = F.grupo.visible;
+    F.grupo.visible = false;
+    F.desenha = () => false;
+    initialFrame = Promise.race([compileForView(S.cena, null), delay(6000)])
+      .catch((error) => console.error('efeito aquece', error))
+      .then(() => {
+        try {
           R.render(S.cena, S.cam);
-          F.grupo.visible = v;
-        });
-      return false;
-    };
+        } finally {
+          F.grupo.visible = visible;
+        }
+      });
   }
   const selectedEffects = url.get('so')?.split(','); // ?so=ceu,pos loads only the named effects for debugging.
-  const loadedEffects = await Promise.allSettled(
-    effectOrder.map((k) =>
-      selectedEffects && !selectedEffects.includes(k) ? null : import(effectPaths[k]),
+  const [loadedEffects] = await Promise.all([
+    Promise.allSettled(
+      effectOrder.map((k) =>
+        selectedEffects && !selectedEffects.includes(k) ? null : import(effectPaths[k]),
+      ),
     ),
-  );
+    initialFrame,
+  ]);
   // Yield between module initializations to keep the page responsive.
   const yieldToPage = () => new Promise((resolve) => setTimeout(resolve));
   let ready = false;
@@ -201,10 +212,7 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
       await yieldToPage();
     }
   }
-  if (!standalone) {
-    await initializeEffects();
-    await initialFrame;
-  }
+  if (!standalone) await initializeEffects();
   const baseShadowSize = standalone ? S.sol.shadow.mapSize.clone() : null;
   const baseDpr = mobileUi?.resolucao ?? 2;
   if (standalone)
@@ -433,8 +441,7 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
   let renderHold = null,
     warmupTask = null,
     repeatWarmup = false;
-  const holds = new Set(),
-    delay = (ms) => new Promise((f) => setTimeout(f, ms));
+  const holds = new Set();
   F.segura = (p) => {
     const q = Promise.race([Promise.resolve(p).catch(() => {}), delay(10000)]).then(() => {
       holds.delete(q);
@@ -447,138 +454,17 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
     holds.add(q);
     return (renderHold = q);
   };
-  // Walk the complete frame, including shadows and post-processing, stopping each object after program creation.
-  // The driver compiles in parallel with the required lighting, clipping and render target. Extra entries are off-screen material-object pairs.
-  // Return programs that the renderer has not used yet.
-  function collectPrograms(draw, extraMeshes) {
-    const stopAtProgram = () => {
-        throw shaderPending;
-      },
-      renderBufferDirect = R.renderBufferDirect,
-      checkShaderErrors = R.debug.checkShaderErrors,
-      shadowNeedsUpdate = R.shadowMap.needsUpdate,
-      previousTarget = R.getRenderTarget(),
-      lightShadows = [],
-      previousUniformReaders = R.info.programs.map((p) => [p, p.getUniforms]),
-      glDescriptors = {};
-    const replaceGlMethod = (n, f) => {
-      glDescriptors[n] = Object.getOwnPropertyDescriptor(gl, n);
-      gl[n] = f;
-    };
-    S.cena.traverse((o) => {
-      if (o.isLight && o.shadow) {
-        lightShadows.push([o.shadow, o.shadow.needsUpdate]);
-        o.shadow.needsUpdate = true;
-      }
-    });
-    try {
-      for (const [p] of previousUniformReaders) p.getUniforms = stopAtProgram;
-      replaceGlMethod('getProgramInfoLog', stopAtProgram);
-      for (const n of [
-        'clear',
-        'clearBufferfv',
-        'clearBufferiv',
-        'clearBufferuiv',
-        'clearBufferfi',
-        'blitFramebuffer',
-        'invalidateFramebuffer',
-        'drawElements',
-        'drawArrays',
-        'drawRangeElements',
-        'drawElementsInstanced',
-        'drawArraysInstanced',
-      ])
-        replaceGlMethod(n, () => {});
-      R.renderBufferDirect = (cam, scene, ...r) => {
-        try {
-          renderBufferDirect(cam, scene, ...r);
-        } catch (x) {
-          if (x !== shaderPending) throw x;
-        }
-        if (extraMeshes && scene === S.cena) {
-          const l = extraMeshes;
-          extraMeshes = null;
-          for (const [m, o] of l) R.renderBufferDirect(cam, scene, o.geometry, m, o, null);
-        }
-      };
-      R.debug.checkShaderErrors = R.shadowMap.needsUpdate = true;
-      draw();
-    } finally {
-      R.renderBufferDirect = renderBufferDirect;
-      R.debug.checkShaderErrors = checkShaderErrors;
-      for (const [p, f] of previousUniformReaders) p.getUniforms = f;
-      for (const n in glDescriptors)
-        if (glDescriptors[n]) Object.defineProperty(gl, n, glDescriptors[n]);
-        else delete gl[n];
-      for (const [l, v] of lightShadows) l.needsUpdate = v;
-      R.shadowMap.needsUpdate = shadowNeedsUpdate;
-      R.setRenderTarget(previousTarget);
-    }
-    return R.info.programs.filter((p) => !compiledPrograms.has(p));
-  }
-  // Wait for driver compilation, then read uniforms and attributes in small batches.
-  async function preparePrograms(l) {
-    while (!gl.isContextLost() && l.some((p) => p.program && !p.isReady()))
-      await new Promise((f) => setTimeout(f, 10));
-    if (gl.isContextLost()) return;
-    let t = performance.now();
-    for (const p of l)
-      if (p.program && !compiledPrograms.has(p)) {
-        compiledPrograms.add(p);
-        p.getUniforms();
-        p.getAttributes();
-        if (performance.now() - t > 8) {
-          await cede();
-          t = performance.now();
-        }
-      }
-  }
-  // Skip newly visible objects with pending shaders until their programs become ready.
-  function skipPendingPrograms() {
-    const renderBufferDirect = R.renderBufferDirect,
-      getProgramParameter = gl.getProgramParameter;
-    let skip = false;
-    gl.getProgramParameter = (p, q) => {
-      if (skip && q === gl.ACTIVE_UNIFORMS && !getProgramParameter.call(gl, p, 37297))
-        throw shaderPending;
-      return getProgramParameter.call(gl, p, q);
-    }; // 37297: COMPLETION_STATUS_KHR
-    R.renderBufferDirect = (cam, scene, ...r) => {
-      skip = !scene || scene === S.cena;
-      try {
-        renderBufferDirect(cam, scene, ...r);
-      } catch (x) {
-        if (x !== shaderPending) throw x;
-        S.sujo = true;
-        if (!scene)
-          queueMicrotask(() => {
-            R.shadowMap.needsUpdate = true;
-          });
-      } finally {
-        skip = false;
-      }
-    };
-  }
-  const collectMeshes = (root, f = () => true) => {
-    const l = [];
-    root.traverse((o) => {
-      if (o.isMesh || o.isPoints || o.isLine || o.isSprite)
-        for (const m of [o.material].flat()) if (m && f(o, m)) l.push([m, o]);
-    });
-    return l;
-  };
-  const collectScenePrograms = (
-    extraMeshes = collectMeshes({ traverse: (f) => S.cena.traverseVisible(f) }, (o) =>
-      o.layers.test(S.cam.layers),
-    ),
-  ) => {
+
+  const sceneTarget = () => (useDirectRender() ? null : F.modulos.pos.alvoCena);
+  async function warmupScene() {
     F.modulos.vegetacao?.cortes?.();
-    return collectPrograms(() => {
-      R.setRenderTarget(null);
-      if (useDirectRender()) R.render(S.cena, S.cam);
-      else F.modulos.pos.desenha();
-    }, extraMeshes);
-  };
+    const target = sceneTarget();
+    await Promise.all([
+      compileForView(S.cena, target),
+      target && Promise.resolve().then(() => F.modulos.pos?.prepara?.()),
+    ]);
+  }
+
   F.aquece = () => {
     if (!F.nivel || !parallelCompile || !ready) return Promise.resolve();
     if (warmupTask) {
@@ -589,42 +475,41 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
       (async () => {
         do {
           repeatWarmup = false;
-          await preparePrograms(collectScenePrograms());
-        } while (repeatWarmup);
+          await Promise.race([warmupScene(), delay(6000)]);
+        } while (repeatWarmup && F.nivel);
       })()
-        .catch((x) => console.error('efeito aquece', x))
+        .catch((error) => console.error('efeito aquece', error))
         .finally(() => {
           warmupTask = null;
         }),
     );
     return warmupTask;
   };
-  // Warm up off-screen objects while the scene keeps rendering. The caller reveals them after this resolves.
+
+  // Start compiling immediately so callers can restore temporary clipping before awaiting.
   F.aqueceFora = async (root) => {
     if (!F.nivel || !parallelCompile || !ready) return;
     try {
-      if (root === S.cena)
-        return await Promise.race([
-          preparePrograms(collectScenePrograms(collectMeshes(root))),
-          delay(6000),
-        ]);
-      // In Three.js r188, compile only the floor using the final frame's clipping, lighting and color space.
-      const target = R.getRenderTarget();
-      let task;
-      try {
-        R.setRenderTarget(useDirectRender() ? null : F.modulos.pos.alvoCena);
-        task = R.compileAsync(root, S.cam, S.cena);
-      } finally {
-        R.setRenderTarget(target);
+      if (root === S.cena) {
+        // Game entry temporarily clips the live block, then warms the restored scene separately.
+        F.modulos.vegetacao?.cortes?.();
+        const clipped = new T.Group();
+        root.traverse((object) => {
+          if (!object.isMesh) return;
+          const materials = [object.material].flat().filter((mat) => mat?.clippingPlanes?.length);
+          if (materials.length) clipped.add(clippingMesh(object, materials));
+        });
+        root = clipped;
       }
-      await Promise.race([task, delay(6000)]);
-    } catch (x) {
-      console.error('efeito aquece', x);
+      await Promise.race([compileForView(root, sceneTarget()), delay(6000)]);
+    } catch (error) {
+      console.error('efeito aquece', error);
     }
   };
-  // Prepare game modules, character and clipping shaders while the browser is idle.
-  // Input delays the next batch and entering the game cancels it. Keep clones alive so Three.js retains their programs.
-  let lastInput = 0;
+
+  // Input pauses speculative submissions. Entering the game cancels unfinished work.
+  let lastInput = 0,
+    speculativeWarmup;
   if (!standalone)
     for (const e of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'touchmove'])
       addEventListener(
@@ -634,10 +519,11 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
         },
         { passive: true, capture: true },
       );
-  const waitForIdle = async () => {
+  const waitForIdle = async (signal) => {
     for (;;) {
-      await new Promise((f) => (window.requestIdleCallback || setTimeout)(f));
-      if (S.jogo) throw shaderPending;
+      signal.throwIfAborted();
+      await new Promise((resolve) => (window.requestIdleCallback || setTimeout)(resolve));
+      signal.throwIfAborted();
       if (
         ready &&
         F.nivel &&
@@ -652,78 +538,114 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
       await delay(500);
     }
   };
-  async function warmupGame() {
-    const extra = [];
-    await delay(1500);
-    await waitForIdle();
-    await import('../../game/session.js');
-    await waitForIdle();
-    if (navigator.userActivation?.hasBeenActive)
-      (await import('../../game/interactions.js')).esquenta();
-    await waitForIdle();
-    const { Personagem } = await import('../../game/character.js'),
-      p = await Personagem.cria(),
-      { pele } = await import('./materials.js');
-    await waitForIdle();
-    pele(F, p.mats.pele);
-    S.windowLighting.enableMeshes(p.g);
-    await preparePrograms(collectScenePrograms(collectMeshes(p.g)));
-    extra.push(p);
-    // Clipping variants: zero planes for hidden effects, two for streets and walls, one for towers, and both clipped variants for merged meshes.
-    const seen = new Set(),
-      variants = [],
-      groupsNamed = (n) => F.grupo.children.filter((g) => g.name === n),
-      towers = [...S.predios.values()];
-    for (const [gs, n] of [
-      [[F.grupo], 0],
-      [[...S.fixos.slice(1), ...groupsNamed('vegetacao'), ...groupsNamed('fundidos')], 2],
-      [[...towers, ...groupsNamed('fundidos')], 1],
-    ])
-      for (const g of gs)
-        g.traverse((o) => {
-          if (!o.isMesh && !o.isPoints && !o.isLine && !o.isSprite) return;
-          const m = o.userData.inteiro || o.material,
-            k = m.uuid + o.castShadow + n;
-          if (m.isMaterial && !seen.has(k)) {
-            seen.add(k);
-            variants.push([o, m, n]);
-          }
-        });
-    for (let i = 0; i < variants.length; i += 8) {
-      await waitForIdle();
-      const l = variants.slice(i, i + 8).map(([o, m, n]) => {
-          if (!n) return [m, o, o.material];
-          const c = m.clone();
-          c.name = m.name;
-          c.onBeforeCompile = m.onBeforeCompile;
-          c.customProgramCacheKey = m.customProgramCacheKey;
-          c.clippingPlanes = Array.from(
-            { length: n },
-            () => new T.Plane(new T.Vector3(0, -1, 0), 1e4),
-          );
-          c.clipIntersection = n > 1;
-          c.clipShadows = n < 2;
-          extra.push(c);
-          return [c, o, o.material];
-        }),
-        local = R.localClippingEnabled;
-      let r;
-      R.localClippingEnabled = true;
-      for (const [c, o] of l) o.material = c;
-      try {
-        r = collectScenePrograms(l.map(([c, o]) => [c, o]));
-      } finally {
-        for (const [, o, m] of l) o.material = m;
-        R.localClippingEnabled = local;
-      }
-      await preparePrograms(r);
+
+  function clippingMesh(object, material) {
+    if (object.isInstancedMesh) {
+      const mesh = new T.InstancedMesh(object.geometry, material, 0);
+      mesh.instanceColor = object.instanceColor;
+      mesh.morphTexture = object.morphTexture;
+      return mesh;
     }
-    F.adiantado = extra;
+    if (object.isSkinnedMesh) return new T.SkinnedMesh(object.geometry, material);
+    return new T.Mesh(object.geometry, material);
+  }
+
+  async function warmupGame(signal) {
+    const privateMaterials = [];
+    let character, completed;
+    function dispose() {
+      character?.dispose();
+      character = null;
+      for (const material of privateMaterials) material.dispose();
+      privateMaterials.length = 0;
+    }
+
+    signal.addEventListener('abort', dispose, { once: true });
+    try {
+      await delay(1500);
+      await waitForIdle(signal);
+      await import('../../game/session.js');
+      await waitForIdle(signal);
+      if (navigator.userActivation?.hasBeenActive) {
+        const { esquenta } = await import('../../game/interactions.js');
+        signal.throwIfAborted();
+        esquenta();
+      }
+      await waitForIdle(signal);
+      const { Personagem } = await import('../../game/character.js');
+      signal.throwIfAborted();
+      character = await Personagem.cria();
+      signal.throwIfAborted();
+      const { pele } = await import('./materials.js');
+      await waitForIdle(signal);
+      pele(F, character.mats.pele);
+      S.windowLighting.enableMeshes(character.g);
+      await compileForView(character.g, sceneTarget());
+      signal.throwIfAborted();
+
+      // Hidden effects use no planes. Streets use two planes, towers use one,
+      // and merged meshes can use either clipped variant.
+      const seen = new Set(),
+        variants = [],
+        groupsNamed = (name) => F.grupo.children.filter((group) => group.name === name);
+      for (const [groups, planeCount] of [
+        [[F.grupo], 0],
+        [[...S.fixos.slice(1), ...groupsNamed('vegetacao'), ...groupsNamed('fundidos')], 2],
+        [[...S.predios.values(), ...groupsNamed('fundidos')], 1],
+      ])
+        for (const group of groups)
+          group.traverse((object) => {
+            if (!object.isMesh) return;
+            const material = object.userData.inteiro || object.material;
+            if (!material?.isMaterial) return;
+            const key = [
+              material.uuid,
+              object.isInstancedMesh,
+              object.isSkinnedMesh,
+              planeCount,
+            ].join();
+            if (seen.has(key)) return;
+            seen.add(key);
+            variants.push([object, material, planeCount]);
+          });
+
+      for (let i = 0; i < variants.length; i += 8) {
+        await waitForIdle(signal);
+        const batch = new T.Group();
+        for (const [object, material, planeCount] of variants.slice(i, i + 8)) {
+          if (!planeCount && !material.clippingPlanes?.length) {
+            batch.add(clippingMesh(object, material));
+            continue;
+          }
+          const variant = material.clone();
+          // Window-lighting registration and other compile hooks belong to the source material.
+          variant.onBeforeCompile = (shader, renderer) =>
+            material.onBeforeCompile(shader, renderer);
+          variant.customProgramCacheKey = () => material.customProgramCacheKey();
+          variant.clippingPlanes = planeCount
+            ? Array.from({ length: planeCount }, () => new T.Plane(new T.Vector3(0, -1, 0), 1e4))
+            : null;
+          variant.clipIntersection = planeCount > 1;
+          variant.clipShadows = planeCount === 1;
+          privateMaterials.push(variant);
+          batch.add(clippingMesh(object, variant));
+        }
+        await compileForView(batch, sceneTarget(), true);
+      }
+      signal.throwIfAborted();
+      // Three.js keeps these shared programs cached while their warmup materials live.
+      F.adiantado = [character, ...privateMaterials];
+      completed = true;
+    } finally {
+      signal.removeEventListener('abort', dispose);
+      if (!completed) dispose();
+    }
   }
   // Game entry prepares clipping and the off-screen floor, so switching modes does not recompile the whole block.
   let renderState = '';
   const step = F.passo;
   F.passo = (now) => {
+    if (S.jogo) speculativeWarmup?.abort();
     if (ready && F.nivel) {
       const c = [!!S.jogo, !S.jogo && S.dentro?.id, S.cam.id, R.localClippingEnabled].join();
       if (c !== renderState) {
@@ -778,8 +700,7 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
   if (standalone) {
     // Leave the live renderer on its original path until the panel and modules are ready.
     const { cena, mundo, bairro } = S;
-    const beforeRender = cena.onBeforeRender;
-    const renderShadowMap = R.shadowMap.render;
+    const { onBeforeRender, onAfterRender } = cena;
     const { autoClear, toneMapping } = R;
     const matrixAutoUpdate = [cena.matrixAutoUpdate, mundo.matrixAutoUpdate];
     const updateWorldMatrix = Object.getOwnPropertyDescriptor(mundo, 'updateMatrixWorld');
@@ -806,12 +727,11 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
       F.grupo.removeFromParent();
       cena.getObjectByName('fim-da-vista')?.removeFromParent();
       T.Material.prototype.onBeforeCompile = beforeCompile;
-      cena.onBeforeRender = beforeRender;
+      Object.assign(cena, { onBeforeRender, onAfterRender });
       [cena.matrixAutoUpdate, mundo.matrixAutoUpdate] = matrixAutoUpdate;
       if (updateWorldMatrix) Object.defineProperty(mundo, 'updateMatrixWorld', updateWorldMatrix);
       else delete mundo.updateMatrixWorld;
       if (bairro) bairro.extras = extras;
-      R.shadowMap.render = renderShadowMap;
       Object.assign(R, { autoClear, toneMapping });
       R.setRenderTarget(null);
       restoreBaseShadowSize();
@@ -842,9 +762,17 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
     await finishInitialization();
   }
   if (!standalone && parallelCompile && !selectedEffects) {
-    warmupGame().catch((error) => {
-      if (error !== shaderPending) console.warn('efeito adianta', error);
-    });
+    const controller = (speculativeWarmup = new AbortController());
+    const cancelWarmup = () => controller.abort();
+    R.domElement.addEventListener('webglcontextlost', cancelWarmup, { once: true });
+    warmupGame(controller.signal)
+      .catch((error) => {
+        if (!controller.signal.aborted) console.warn('efeito adianta', error);
+      })
+      .finally(() => {
+        R.domElement.removeEventListener('webglcontextlost', cancelWarmup);
+        speculativeWarmup = null;
+      });
   }
   return F;
 }

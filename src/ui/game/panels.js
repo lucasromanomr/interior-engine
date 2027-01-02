@@ -21,26 +21,26 @@ function openPanel(title, content, closeLabel) {
 
 export function showLightingPanel(circuits, changeLevel) {
   const list = createElement('div', { className: 'jcircuitos' });
+  const indicators = [];
+  function updatePressed() {
+    for (const { button, circuit, level } of indicators) {
+      button.ariaPressed = String(level === circuit.nivel);
+    }
+  }
   for (const circuit of circuits) {
     const buttons = createElement('div', { role: 'group', ariaLabel: circuit.sala.nome });
-    function updatePressed() {
-      [...buttons.children].forEach((button, index) => {
-        button.ariaPressed = String(index / 2 === circuit.nivel);
-      });
-    }
     for (const level of [0, 0.5, 1]) {
-      buttons.append(
-        createElement('button', {
-          type: 'button',
-          textContent: level ? level * 100 + '%' : 'Apagar',
-          onclick() {
-            changeLevel(circuit, level);
-            updatePressed();
-          },
-        }),
-      );
+      const button = createElement('button', {
+        type: 'button',
+        textContent: level ? level * 100 + '%' : 'Apagar',
+        onclick() {
+          changeLevel(circuit, level);
+          updatePressed();
+        },
+      });
+      indicators.push({ button, circuit, level });
+      buttons.append(button);
     }
-    updatePressed();
     list.append(
       createElement(
         'section',
@@ -50,6 +50,7 @@ export function showLightingPanel(circuits, changeLevel) {
       ),
     );
   }
+  updatePressed();
   hideHelp();
   getElement('jfala').hidden = true;
   openPanel('Quadro de luz', list, 'Fechar');

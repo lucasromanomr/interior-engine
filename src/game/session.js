@@ -19,7 +19,7 @@ import { ACOES, EFEITOS, ITENS, acaoDe, som, mudo, nota, chiado } from './intera
 
 import { bindGameInput } from './input.js';
 import { NavigationGrid, CELL_SIZE, findRoute } from './navigation.js';
-import { apartmentCircuits } from './lighting-circuits.js';
+import { apartmentCircuits, isLightMode } from './lighting-circuits.js';
 import {
   createElement as el,
   getElement as $,
@@ -54,6 +54,18 @@ const pointInPolygon = (x, y, p) => {
 class TaskCancelled extends Error {}
 
 /* ---------- Session lifecycle ---------- */
+const LIGHT_MODE_STORAGE_KEY = 'interior-light-mode-v1';
+
+function readLightMode() {
+  try {
+    const mode = localStorage.getItem(LIGHT_MODE_STORAGE_KEY);
+    if (isLightMode(mode)) return mode;
+  } catch {
+    // Storage may be unavailable in private or embedded sessions.
+  }
+  return 'manual';
+}
+
 let c, S, J, unbindInput; // City block context, scene state, and game state.
 export async function inicia(ctx) {
   c = ctx;
@@ -88,43 +100,56 @@ export async function inicia(ctx) {
     mapa: null,
     vivo: true,
     circuitos: new Map(),
-    lightModes: new Map(),
+    lightMode: readLightMode(),
   };
   J.iso = S.cam;
   J.mov = new T.Vector3();
   J.mapa = J.rua;
   J.p = await Personagem.cria();
-  S.fx?.modulos.materiais?.prepareCharacter(J.p);
-  S.windowLighting.enableMeshes(J.p.g);
-  J.p.altura = (x, z) => (J.tarefa?.ocupa ? null : J.mapa === J.rua ? streetHeight(x, z) : J.y);
-  J.p.pisou = (f) => {
-    const casa = !!J.sala;
-    S.fx?.emite?.('passo', { ...J.pos, corre: !!f, casa });
-    chiado(casa ? 0.045 : 0.06, casa ? 520 : 1100, f ? 0.075 : 0.045);
-  };
-  S.cena.add(J.p.g, J.camada);
-  J.luzes = S.luzes;
-  J.terreos = J.casa.terreos;
-  let t = performance.now();
-  for (const _ of paintStreetGrid(J.rua, null, base))
-    if (performance.now() - t > 12) {
-      await new Promise((f) => setTimeout(f));
-      t = performance.now();
-    }
-  J.ru = interactiveObjects(null);
-  balls(null);
-  nearbyBuildings();
-  await loadGroundFloor('azul');
-  if (!J.mapa.livre(J.pos.x, J.pos.z)) releasePlayer();
-  J.guarda = {
-    quarto: S.quarto,
-    zoom: S.zoom,
-    pan: S.pan.clone(),
-    nomes: $('qrotulos')?.ariaPressed,
-  };
-  S.zoom = 1;
-  S.render.localClippingEnabled = true;
-  S.jogo = { camera: updateCamera, quadro: renderFrame, fim: endSession };
+  try {
+    S.fx?.modulos.materiais?.prepareCharacter(J.p);
+    S.windowLighting.enableMeshes(J.p.g);
+    J.p.altura = (x, z) => (J.tarefa?.ocupa ? null : J.mapa === J.rua ? streetHeight(x, z) : J.y);
+    J.p.pisou = (f) => {
+      const casa = !!J.sala;
+      S.fx?.emite?.('passo', { ...J.pos, corre: !!f, casa });
+      chiado(casa ? 0.045 : 0.06, casa ? 520 : 1100, f ? 0.075 : 0.045);
+    };
+    S.cena.add(J.p.g, J.camada);
+    J.luzes = S.luzes;
+    J.terreos = J.casa.terreos;
+    let t = performance.now();
+    for (const _ of paintStreetGrid(J.rua, null, base))
+      if (performance.now() - t > 12) {
+        await new Promise((f) => setTimeout(f));
+        t = performance.now();
+      }
+    J.ru = interactiveObjects(null);
+    balls(null);
+    nearbyBuildings();
+    await loadGroundFloor('azul');
+    if (!J.mapa.livre(J.pos.x, J.pos.z)) releasePlayer();
+    J.guarda = {
+      quarto: S.quarto,
+      zoom: S.zoom,
+      pan: S.pan.clone(),
+      nomes: $('qrotulos')?.ariaPressed,
+    };
+    S.zoom = 1;
+    S.render.localClippingEnabled = true;
+    S.jogo = {
+      camera: updateCamera,
+      quadro: renderFrame,
+      fim: endSession,
+      get iluminacao() {
+        return J.iluminacao;
+      },
+    };
+  } catch (error) {
+    J.vivo = false;
+    J.p.dispose();
+    throw error;
+  }
   showHud(true);
   unbindInput = setupInput();
   c.nomes();
@@ -142,7 +167,7 @@ export async function inicia(ctx) {
     createMinimap();
     refreshDetails(true);
   }
-  if (mobile) updateLocationLabel();
+  updateLocationLabel();
   Object.assign(J, {
     aquece: prewarmMobileEntrance,
     viaja: travelTo,
@@ -170,7 +195,8 @@ function endSession() {
   J.luzes.forEach((l) => {
     l.intensity = 0;
   });
-  S.cena.remove(J.p.g, J.camada, ...J.bolas.map((b) => b.g));
+  J.p.dispose();
+  S.cena.remove(J.camada, ...J.bolas.map((b) => b.g));
   som.laco.forEach((f) => f());
   som.laco.clear();
   unbindInput();
@@ -594,14 +620,8 @@ function switchZone(q, M, salto) {
   J.terreos = q ? M.terreos : J.casa.terreos;
   if (!q) for (const [id, A] of J.terreos) for (const i of A.infos) i.passa ??= false;
   J.ru = interactiveObjects(q);
-  J.postes = [
-    ...S.solidos.filter((s) => s.que === 'poste').map((s) => transformObstacle(s, q, null)),
-    ...S.bairro.quadras.flatMap(({ q: k }) =>
-      k.postes.map((a) =>
-        transformObstacle({ t: 'circulo', que: 'poste', d: [a[0], a[1], 0.2] }, q, null),
-      ),
-    ),
-  ];
+  J.streetLampZone = q;
+  J.postes = null;
   nearbyBuildings();
   if (!J.mapa.livre(J.pos.x, J.pos.z)) releasePlayer(salto ? 14 : 4);
   if (salto) J.alvoCam.set(J.pos.x, 0.9, J.pos.z);
@@ -960,7 +980,7 @@ function streetHeight(x, z) {
 
 /* ---------- Active floor: objects, doors, and effects ---------- */
 function clearLayer() {
-  setCurrentRoom(null);
+  J.sala = null;
   J.iluminacao?.textura.dispose();
   J.iluminacao = null;
   resetLightingControls();
@@ -1007,8 +1027,9 @@ function mountFloor() {
     paintFloorGrid(J.mapa, A, B, D.k);
     collisionCache.set(g, { andar: A, mapa: J.mapa });
   } else J.mapa = J.rua;
-  J.iluminacao = iluminaAndar(A, floorKey(), J.circuitos, J.lightModes);
-  if (!J.preso) setCurrentRoom(roomAtPlayer());
+  J.sala = J.preso ? null : roomAtPlayer();
+  J.iluminacao = iluminaAndar(A, floorKey(), J.circuitos, J.lightMode, J.sala?.id);
+  J.roomLightsChanged = true;
   installDoors();
   S.windowLighting.enableMeshes(J.camada);
   clipBuildings();
@@ -2335,21 +2356,30 @@ const isNight = () => {
 function roomCircuit(id = J.sala?.id) {
   return S.dentro ? J.iluminacao?.salas.get(id) : undefined;
 }
+function rememberLightMode(mode) {
+  if (mode === J.lightMode) return;
+  J.lightMode = mode;
+  try {
+    localStorage.setItem(LIGHT_MODE_STORAGE_KEY, mode);
+  } catch {
+    // The current session can still use the selected mode.
+  }
+}
 function setLightLevel(c, nivel) {
-  J.iluminacao.muda(c, nivel);
-  updateLighting();
+  rememberLightMode('manual');
+  if (J.iluminacao.muda(c, nivel)) J.roomLightsChanged = true;
+  S.sujo = true;
   updateLocationLabel();
   nota(1400, 0, 0.04, 0.08, 'square');
 }
 function lightMode(mode) {
-  const circuit = roomCircuit();
-  if (!circuit) return null;
-  if (mode !== undefined && mode !== circuit.mode) {
-    J.iluminacao.setMode(circuit, mode);
-    updateLighting();
+  if (isLightMode(mode) && mode !== J.lightMode) {
+    rememberLightMode(mode);
+    if (J.iluminacao?.setMode(mode)) J.roomLightsChanged = true;
+    S.sujo = true;
     updateLocationLabel();
   }
-  return circuit.mode;
+  return J.lightMode;
 }
 function toggleCeilingLight(id) {
   const c = roomCircuit(id);
@@ -2399,7 +2429,7 @@ function updateLocationLabel() {
     }
     const circuit = roomCircuit();
     const level = !!circuit?.nivel;
-    const mode = circuit?.mode ?? null;
+    const mode = J.lightMode;
     if (level !== J.mobileRoomLight || mode !== J.mobileRoomLightMode) {
       J.mobileRoomLight = level;
       J.mobileRoomLightMode = mode;
@@ -2414,6 +2444,15 @@ function updateLocationLabel() {
     J.iluminacao ? (roomCircuit()?.nivel ?? 0) : undefined,
   );
 }
+function hudState() {
+  return {
+    noite: !!S.noite,
+    som: som.ligado,
+    sala: !!(J.sala && S.dentro),
+    luz: !!roomCircuit()?.nivel,
+    lightMode: lightMode(),
+  };
+}
 function showHud(visible) {
   if (J.mobile) {
     document.body.classList.add('jogando');
@@ -2424,13 +2463,7 @@ function showHud(visible) {
       lightMode,
       gira: () => rotateView(1),
       mapa: () => toggleMap(),
-      estado: () => ({
-        noite: !!S.noite,
-        som: som.ligado,
-        sala: !!(J.sala && S.dentro),
-        luz: !!roomCircuit()?.nivel,
-        lightMode: lightMode(),
-      }),
+      estado: hudState,
       fechaPainel() {
         const panelOpen = !$('jpainel').hidden;
         const mapOpen = $('jmapao')?.hidden === false;
@@ -2448,6 +2481,7 @@ function showHud(visible) {
     toggleNight: isNight,
     toggleLight: () => toggleCeilingLight(),
     lightMode,
+    estado: hudState,
     openLighting: () => openLightingPanel(),
     toggleAudio: calar,
   });
@@ -2686,6 +2720,7 @@ function updateCamera() {
     cam.translateY(a * Math.cos(103 * t));
   }
   cam.updateMatrixWorld();
+  updateStreetLampVisibility(cam);
   updateSigns();
 }
 function isometricCamera() {
@@ -2864,11 +2899,108 @@ function hideWalls(f) {
 }
 
 /* ---------- Frame update ---------- */
+const STREET_LAMP_RANGE = 22,
+  STREET_LAMP_POWER = 70,
+  streetLampFrustum = new T.Frustum(),
+  streetLampProjection = new T.Matrix4(),
+  streetLampInfluence = new T.Sphere(new T.Vector3(), STREET_LAMP_RANGE);
+
+function streetLamps() {
+  const obstacles = S.solidos;
+  if (J.postes && J.postesSource === obstacles && J.postesSourceSize === obstacles.length)
+    return J.postes;
+
+  const q = J.streetLampZone;
+  const poles = obstacles.filter((s) => s.que === 'poste');
+  J.postes =
+    q === undefined
+      ? poles
+      : [
+          ...poles.map((s) => transformObstacle(s, q, null)),
+          ...S.bairro.quadras.flatMap(({ q: k }) =>
+            k.postes.map((a) =>
+              transformObstacle({ t: 'circulo', que: 'poste', d: [a[0], a[1], 0.2] }, q, null),
+            ),
+          ),
+        ];
+  J.postesSource = obstacles;
+  J.postesSourceSize = obstacles.length;
+  return J.postes;
+}
+
+function selectStreetLamps(candidates) {
+  const limit = J.luzes.length;
+  candidates.length = Math.min(candidates.length, limit);
+  const pool = (J.streetLampCandidates ??= J.luzes.map(() => [
+    0,
+    0,
+    6.5,
+    0,
+    '#ffe3b0',
+    STREET_LAMP_POWER,
+    STREET_LAMP_RANGE,
+    true,
+  ]));
+  let used = 0;
+  for (const pole of streetLamps()) {
+    const x = pole.d[0],
+      z = -pole.d[1],
+      dx = x - J.pos.x,
+      dz = z - J.pos.z,
+      cutoff = candidates.length === limit ? candidates[limit - 1][0] : Infinity;
+    if (Math.abs(dx) >= cutoff || Math.abs(dz) >= cutoff) continue;
+    const distance = Math.hypot(dx, dz);
+    if (distance >= cutoff) continue;
+
+    const last = candidates.length === limit ? candidates.pop() : null;
+    const lamp = last?.[7] ? last : pool[used++];
+    lamp[0] = distance;
+    lamp[1] = x;
+    lamp[3] = z;
+    let index = candidates.length;
+    while (index > 0 && distance < candidates[index - 1][0]) {
+      candidates[index] = candidates[index - 1];
+      index--;
+    }
+    candidates[index] = lamp;
+  }
+}
+
+function updateStreetLampVisibility(cam) {
+  const lamps = J.selectedStreetLights;
+  if (!lamps?.length || !S.noite || S.dentro) return;
+  const fx = S.fx,
+    q = fx?.q;
+  // Reflected geometry can be outside the main camera's frustum.
+  const capturesReflections =
+    fx?.modulos?.reflexos &&
+    fx.nivel >= 2 &&
+    q?.pos &&
+    q.reflexos &&
+    ((q.cityReflection ?? 1) || (q.waterMirror ?? 1) || (q.reflexos > 1 && (q.wetMirror ?? 1)));
+  if (!capturesReflections) {
+    streetLampProjection.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    streetLampFrustum.setFromProjectionMatrix(streetLampProjection, S.render.coordinateSystem);
+  }
+  for (let i = 0; i < lamps.length; i++) {
+    if (!lamps[i][7]) continue;
+    const light = J.luzes[i];
+    streetLampInfluence.center.copy(light.position);
+    // Include lamps that enter the player's nearest-shadow blend.
+    const nearPlayer = light.position.distanceToSquared(J.pos) <= (STREET_LAMP_RANGE + 1.2) ** 2;
+    light.intensity =
+      capturesReflections || nearPlayer || streetLampFrustum.intersectsSphere(streetLampInfluence)
+        ? STREET_LAMP_POWER
+        : 0;
+  }
+}
+
 function updateLighting() {
   const l = [],
     n = S.fx?.nivel ? S.fx.u.uNoite.value : +!!S.noite,
     indoors = !!S.dentro;
   J.lightsIndoors = indoors;
+  J.roomLightsChanged = false;
   for (const e of J.efeitos.values())
     if (e.luz) {
       const [x, y, z, cor, f] = e.luz,
@@ -2883,11 +3015,10 @@ function updateLighting() {
         e.i.acao === 'luz' ? 3.4 : 8,
       ]);
     }
-  // The floor map lights every room. The six existing scene lights add shading
+  // The floor map covers every room. The existing scene lights add shading
   // to nearby furniture and the player.
   if (J.iluminacao && indoors)
-    for (const c of J.iluminacao.salas.values()) {
-      if (!c.nivel) continue;
+    for (const c of J.iluminacao.litRooms) {
       const alcance = Math.min(6, 2 + (0.42 * Math.min(c.sala.largura, c.sala.profundidade)) / 100);
       for (const f of c.teto) {
         const d = Math.hypot(f.X - J.pos.x, f.Z - J.pos.z);
@@ -2903,19 +3034,10 @@ function updateLighting() {
         ]);
       }
     }
-  if (S.noite && !indoors)
-    for (const s of J.postes || S.solidos)
-      if (s.que === 'poste')
-        l.push([
-          Math.hypot(s.d[0] - J.pos.x, -s.d[1] - J.pos.z),
-          s.d[0],
-          6.5,
-          -s.d[1],
-          '#ffe3b0',
-          70,
-          22,
-        ]);
-  l.sort((a, b) => a[0] - b[0]);
+  if (l.length > 1) l.sort((a, b) => a[0] - b[0]);
+  const streetAtNight = S.noite && !indoors;
+  if (streetAtNight) selectStreetLamps(l);
+  J.selectedStreetLights = streetAtNight ? l : null;
   J.luzes.forEach((p, i) => {
     const q = l[i];
     p.intensity = q ? q[5] : 0;
@@ -2955,7 +3077,7 @@ function renderFrame(agora = performance.now()) {
     updatePointer();
     updateLocationLabel();
   }
-  if (J.n % 3 === 0 || J.lightsIndoors !== !!S.dentro) updateLighting();
+  if (J.roomLightsChanged || J.n % 3 === 0 || J.lightsIndoors !== !!S.dentro) updateLighting();
   updateDoors();
   const i = J.real?.i || closestTarget();
   J.p.fantasma.visible = !S.cam.isPerspectiveCamera;
@@ -3153,11 +3275,8 @@ function roomAtPlayer() {
 }
 function setCurrentRoom(room) {
   if (J.sala === room) return false;
-  const previous = J.iluminacao?.salas.get(J.sala?.id);
-  if (previous) J.iluminacao.setOccupied(previous, false);
   J.sala = room;
-  const next = roomCircuit();
-  if (next) J.iluminacao.setOccupied(next, true);
+  if (J.iluminacao?.setOccupied(room?.id)) J.roomLightsChanged = true;
   return true;
 }
 function currentLocation() {

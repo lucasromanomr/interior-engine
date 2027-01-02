@@ -7,6 +7,13 @@ uniform highp vec4 windowGrid;
 uniform highp vec4 windowLevel;
 uniform highp vec3 windowSun;
 
+#if defined( WINDOW_LIGHT_MAP ) && ( ! defined( WINDOW_SKY_LIGHT_MAP ) || ! defined( USE_FOG ) )
+	#define WINDOW_ELECTRIC_FALLBACK
+	uniform sampler2D windowLightMap;
+	uniform highp vec4 windowLightMapUV;
+	uniform float windowElectric;
+#endif
+
 // The layout starts with the room grid. Each occupied cell points to its bounds and aperture list.
 const float windowBoundsEpsilon = .002;
 // The desktop and mobile floor meshes both use 5 cm wall extrusions.
@@ -46,8 +53,6 @@ bool windowRoomForSurface( highp vec3 point, highp vec3 normalWorld, highp vec4 
 
 float windowVisibility( highp vec3 point, highp vec4 bounds, highp vec4 cell,
 		highp int width, highp vec3 pointDx, highp vec3 pointDy ) {
-	if ( windowLevel.w < .5 || windowSun.y <= .005 || cell.y < 1. ) return 0.;
-
 	// The closest outward wall is the first possible exit. Ties hit a wall junction.
 	highp vec2 wall = mix( bounds.xy, bounds.zw, greaterThan( windowSun.xz, vec2( 0. ) ) );
 	highp vec2 travel = vec2( 1e6 );
@@ -88,12 +93,19 @@ float windowVisibility( highp vec3 point, highp vec4 bounds, highp vec4 cell,
 const WINDOW_ROOM = `
 	bool windowInsideRoom = false;
 	float windowSunlight = 0.;
+	#ifdef WINDOW_ELECTRIC_FALLBACK
+		float windowIrradiance = 0.;
+	#endif
 	highp vec4 windowRoomBounds = vec4( 0. );
 	if ( windowLevel.z > .5 ) {
 		highp vec3 windowPoint = cameraPosition - vViewPosition * mat3( viewMatrix );
 		#if NUM_DIR_LIGHTS > 0 && defined( RE_Direct )
-			highp vec3 windowPointDx = dFdx( windowPoint );
-			highp vec3 windowPointDy = dFdy( windowPoint );
+			bool windowTraceSun = windowLevel.w > .5 && windowSun.y > .005;
+			highp vec3 windowPointDx = vec3( 0. ), windowPointDy = vec3( 0. );
+			if ( windowTraceSun ) {
+				windowPointDx = dFdx( windowPoint );
+				windowPointDy = dFdy( windowPoint );
+			}
 		#endif
 		if ( windowPoint.y >= windowLevel.x - windowBoundsEpsilon &&
 				windowPoint.y <= windowLevel.y + windowBoundsEpsilon ) {
@@ -112,9 +124,16 @@ const WINDOW_ROOM = `
 				}
 			}
 			#if NUM_DIR_LIGHTS > 0 && defined( RE_Direct )
-				if ( windowInsideRoom && windowContains( windowPoint.xz, windowRoomBounds, - windowBoundsEpsilon ) )
+				if ( windowTraceSun && windowInsideRoom && cell.y >= 1. &&
+						windowContains( windowPoint.xz, windowRoomBounds, - windowBoundsEpsilon ) )
 					windowSunlight = windowVisibility( windowPoint, windowRoomBounds, cell,
 						gridSize.x, windowPointDx, windowPointDy );
+			#endif
+			#ifdef WINDOW_ELECTRIC_FALLBACK
+				if ( windowInsideRoom && windowElectric > 0. ) {
+					highp vec2 uv = ( windowPoint.xz - windowLightMapUV.xy ) * windowLightMapUV.zw;
+					windowIrradiance = texture2D( windowLightMap, uv ).g * windowElectric;
+				}
 			#endif
 		}
 	}
@@ -124,6 +143,9 @@ const LIGHTING_END = `
 	if ( windowInsideRoom ) {
 		#if defined( RE_IndirectDiffuse )
 			irradiance = vec3( .22 );
+			#ifdef WINDOW_ELECTRIC_FALLBACK
+				irradiance += windowIrradiance * vec3( 1., .72, .42 );
+			#endif
 		#endif
 		#if defined( RE_IndirectSpecular )
 			radiance = vec3( 0. );
@@ -141,17 +163,21 @@ export function injectWindowLighting(shader, uniforms) {
   if (!shader.fragmentShader.includes(begin)) return;
 
   Object.assign(shader.uniforms, uniforms);
+  // The sky's existing sampler handles the fog-enabled variant. A standalone shader
+  // or the no-fog variant uses the fallback when the controller supplies a light map.
+  const lightMapDefines = uniforms.windowLightMap
+    ? '#define WINDOW_LIGHT_MAP\n' +
+      (ShaderChunk.ceuPronto !== undefined ? '#define WINDOW_SKY_LIGHT_MAP\n' : '')
+    : '';
   // Expand the live chunk so the sky's cloud/shadow patches and Three's unroll pragmas survive.
   const lights = ShaderChunk.lights_fragment_begin
     .replace(
       DIRECTIONAL_LOOP,
       (_, lightInfo, direct, close) => `
-		if ( ! windowInsideRoom || ( UNROLLED_LOOP_INDEX == 0 && windowSunlight > 0. ) ) {
+		if ( ! windowInsideRoom || ( UNROLLED_LOOP_INDEX == 0 && windowSunlight > 0. &&
+				dot( nonPerturbedNormal, directionalLight.direction ) > 0. ) ) {
 			${lightInfo}
-			if ( windowInsideRoom ) {
-				float front = float( dot( nonPerturbedNormal, directLight.direction ) > 0. );
-				directLight.color *= windowSunlight * front;
-			}
+			if ( windowInsideRoom ) directLight.color *= windowSunlight;
 			${direct}
 		}${close}`,
     )
@@ -166,11 +192,15 @@ export function injectWindowLighting(shader, uniforms) {
 				directLight.visible = false;
 			}
 		}`,
+    )
+    .replace(
+      'if ( receiveShadow ) directLight.color *= ceuSombraLampada();',
+      'if ( receiveShadow && directLight.visible ) directLight.color *= ceuSombraLampada();',
     );
 
   // The live end chunk adds electric irradiance and room reflections after the sky terms are gated.
   shader.fragmentShader = shader.fragmentShader
-    .replace('void main() {', `${WINDOW_PARS}\nvoid main() {`)
+    .replace('void main() {', `${lightMapDefines}${WINDOW_PARS}\nvoid main() {`)
     .replace('#include <emissivemap_fragment>', `${WINDOW_ROOM}\n#include <emissivemap_fragment>`)
     .replace(begin, lights)
     .replace('#include <lights_fragment_end>', `${LIGHTING_END}\n#include <lights_fragment_end>`)

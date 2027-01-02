@@ -282,7 +282,11 @@ function mountScene() {
   new ResizeObserver(() => {
     S.sujo = true;
   }).observe(canvas);
-  requestAnimationFrame(renderFrame);
+  canvas.addEventListener('webglcontextrestored', () => {
+    if (render.getContext().isContextLost()) return;
+    render.setRenderTarget(null);
+    invalidateShadows();
+  });
   S.luz = updateSunlight;
   S.luzes = Array.from({ length: mobile ? 3 : 6 }, () => {
     const l = new T.PointLight('#ffd9a0', 0, 7, 1.6);
@@ -532,6 +536,7 @@ function updateSunlight() {
 }
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const gameFrameWaits = new Set();
+const logicalRenderSize = new T.Vector2();
 
 // Only regular frames from this session count. Resolve on the next animation tick
 // so the browser has a paint opportunity after the second submission.
@@ -567,25 +572,24 @@ export async function waitForGameFrames({ signal } = {}) {
 }
 
 function renderFrame(agora) {
-  const hidden = $('quarteirao').hidden;
+  if (document.hidden || S.render.getContext().isContextLost()) return;
   for (const waiter of gameFrameWaits) {
-    if (hidden || waiter.jogo !== S.jogo) {
+    if (waiter.jogo !== S.jogo) {
       waiter.finish(new DOMException('The game session ended.', 'AbortError'));
-    } else if (S.render.getContext().isContextLost()) {
-      waiter.finish(new Error('The game WebGL context was lost.'));
-    } else if (!document.hidden) {
-      if (waiter.remaining === 0) waiter.finish();
-      else S.sujo = true;
+    } else if (waiter.remaining === 0) {
+      waiter.finish();
+    } else {
+      S.sujo = true;
     }
   }
   try {
-    if (!hidden && !desktopGameStart?.signal.aborted && (!api.celular || S.jogo)) drawFrame(agora);
+    if (!desktopGameStart?.signal.aborted && (!api.celular || S.jogo)) drawFrame(agora);
   } catch (error) {
     if (!gameFrameWaits.size && !desktopGameStart) throw error;
     desktopGameStart?.abort(error);
     for (const waiter of gameFrameWaits) waiter.finish(error);
   }
-  requestAnimationFrame(renderFrame);
+  api.celular?.sampleResolution?.(agora);
 }
 
 function drawFrame(agora) {
@@ -606,15 +610,23 @@ function drawFrame(agora) {
   const r = S.fx?.mobileUi
     ? S.fx.pixelRatio(nativeDpr)
     : Math.min(api.celular?.resolucao ?? 2, nativeDpr) * (S.fx?.escala || 1);
-  if (S.sujo || (api.celular && S.render.getPixelRatio() !== r)) {
+  const dprChanged = S.render.getPixelRatio() !== r;
+  if (S.sujo || dprChanged) {
+    const width = c.clientWidth;
+    const height = c.clientHeight;
+    const bufferWidth = Math.floor(width * r);
+    const bufferHeight = Math.floor(height * r);
+    if (!bufferWidth || !bufferHeight) return;
     S.sujo = false;
+    S.render.getSize(logicalRenderSize);
     if (
-      S.render.getPixelRatio() !== r ||
-      c.width !== Math.floor(c.clientWidth * r) ||
-      c.height !== Math.floor(c.clientHeight * r)
+      dprChanged ||
+      logicalRenderSize.x !== width ||
+      logicalRenderSize.y !== height ||
+      c.width !== bufferWidth ||
+      c.height !== bufferHeight
     ) {
-      S.render.setPixelRatio(r);
-      S.render.setSize(c.clientWidth, c.clientHeight, false);
+      S.render.setDrawingBufferSize(width, height, r);
     }
     updateCamera();
     updateNeighborhoodDetail();
@@ -1358,9 +1370,13 @@ export function mostra(v = true, editor, bairro) {
   s.hidden = !v;
   document.body.classList.toggle('noquarteirao', v);
   if (!v) {
+    S?.render.setAnimationLoop(null);
     if (desktopGameStart) {
       desktopGameStart.abort();
       $('qloading').hidden = true;
+    }
+    for (const waiter of gameFrameWaits) {
+      waiter.finish(new DOMException('The game session ended.', 'AbortError'));
     }
     $('abrequarteirao')?.focus({ preventScroll: true });
     return;
@@ -1368,6 +1384,7 @@ export function mostra(v = true, editor, bairro) {
   if (!api.celular) $('volta').hidden = true;
   if (!S) mountScene();
   S.sujo = true;
+  S.render.setAnimationLoop(renderFrame);
   S.canvas.focus({ preventScroll: true });
   if (bairro !== undefined) return mudaBairro(bairro);
 }

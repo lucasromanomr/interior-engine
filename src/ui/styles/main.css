@@ -976,7 +976,7 @@ body.jogando #qmenos {
   pointer-events: none;
 }
 #jtela button,
-#jtela #jlightmode,
+#jtopo .jlightmode-field,
 #jpainel,
 #jajuda {
   pointer-events: auto;
@@ -1039,9 +1039,24 @@ body.jogando #qmenos {
 #jtopo button:hover {
   background: #245561;
 }
-#jtopo #jlightmode {
-  min-height: 38px;
+#jtopo .jlightmode-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  max-width: 100%;
+  padding-inline-start: 8px;
+  border-radius: 8px;
   background: var(--painel);
+}
+#jtopo #jlightmode {
+  max-width: 100%;
+  min-height: 38px;
+}
+@media (pointer: coarse) {
+  #jtopo #jlightmode {
+    min-height: 44px;
+  }
 }
 #jlugar {
   background: var(--painel);

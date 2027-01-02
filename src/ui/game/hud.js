@@ -6,8 +6,9 @@ export function createElement(tag, properties = {}, ...children) {
   return element;
 }
 
+export const lightModeLabel = 'Iluminação';
 export const lightModeHelp =
-  'Manual: você controla a luz. Automática: acende ao entrar e restaura o ajuste manual ao sair. Sempre acesa: continua acesa mesmo ao sair.';
+  'No manual, valem seus ajustes. No automático, só acende o cômodo em que você está. Em Sempre acesa, todos os cômodos ficam acesos. Ajustar uma luz ativa o modo manual.';
 
 export function createLightModeSelect(onChange) {
   const select = createElement(
@@ -38,11 +39,16 @@ export function setHudVisible(visible, labelPreference, controls) {
     return;
   }
 
-  readLightMode = () => controls.lightMode?.() ?? null;
+  readLightMode = () => controls.lightMode();
   const lightMode = createLightModeSelect((mode) => controls.lightMode(mode));
-  lightMode.ariaLabel = 'Modo da luz do cômodo';
+  lightMode.value = readLightMode();
   lightMode.title = lightModeHelp;
-  lightMode.hidden = true;
+  const lightModeField = createElement(
+    'div',
+    { className: 'jlightmode-field' },
+    createElement('label', { htmlFor: lightMode.id, textContent: lightModeLabel }),
+    lightMode,
+  );
 
   const button = (id, textContent, action) =>
     createElement('button', {
@@ -90,7 +96,7 @@ export function setHudVisible(visible, labelPreference, controls) {
     button('jcamera', 'Câmera', controls.toggleCamera),
     button('jnoite', 'Noite', controls.toggleNight),
     button('jluz', 'Luz', controls.toggleLight),
-    lightMode,
+    lightModeField,
     button('jquadro', 'Quadro', controls.openLighting),
     button('jsom', controls.soundEnabled ? 'Som ligado' : 'Som desligado', controls.toggleAudio),
     button('jcomo', 'Ajuda', () => {
@@ -135,8 +141,7 @@ export function showLocation(building, floorName, room, lightLevel) {
   }
   const lightMode = getElement('jlightmode');
   const mode = readLightMode();
-  if (lightMode.hidden !== (mode === null)) lightMode.hidden = mode === null;
-  if (mode !== null && lightMode.value !== mode) lightMode.value = mode;
+  if (lightMode.value !== mode) lightMode.value = mode;
 
   let label = 'Rua';
   if (building) {

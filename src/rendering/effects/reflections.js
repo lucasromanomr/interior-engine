@@ -52,9 +52,7 @@ export function cria(F) {
     R = S.render,
     C = T.ShaderChunk,
     gl = R.getContext(),
-    drawElements = gl.drawElements;
-  // The registry's KHR program collection renders with draw calls replaced by no-ops.
-  const collectingPrograms = () => gl.drawElements !== drawElements;
+    canvas = R.domElement;
   if (C.ceuPronto === undefined) return {}; // The shader chunks use declarations from the sky module.
   if (!C.refPronto) {
     C.refPronto = ' ';
@@ -87,10 +85,15 @@ export function cria(F) {
       target,
       targetMode: 0,
       camera: new T.Matrix4(),
+      projection: new T.Matrix4(),
       last: 0,
       frame: 0,
-      scale: 0,
+      width: 0,
+      height: 0,
+      hour: 0,
       surface: null,
+      floorMesh: null,
+      needsVisibleCapture: true,
     };
   }
   const main = createPlane(''),
@@ -156,30 +159,38 @@ export function cria(F) {
     (p) => p[2] + p[1],
     (p) => p[2] - p[1],
   ];
+  // A convex quad can gain at most one vertex per clipping plane.
+  const clipBuffers = [0, 1].map(() => Array.from({ length: 10 }, () => new Float64Array(4)));
   function clipPolygon(l, a) {
-    for (const f of CLIP_PLANES) {
-      const r = [];
-      for (let i = 0; i < l.length; i++) {
+    let count = l.length;
+    for (let plane = 0; plane < CLIP_PLANES.length; plane++) {
+      const f = CLIP_PLANES[plane],
+        r = clipBuffers[plane % 2];
+      let written = 0;
+      for (let i = 0; i < count; i++) {
         const p = l[i],
-          q = l[(i + 1) % l.length],
+          q = l[(i + 1) % count],
           d = f(p),
           e = f(q);
-        if (d >= 0) r.push(p);
+        if (d >= 0) r[written++].set(p);
         if (d >= 0 !== e >= 0) {
-          const t = d / (d - e);
-          r.push(p.map((value, axis) => value + (q[axis] - value) * t));
+          const t = d / (d - e),
+            point = r[written++];
+          for (let axis = 0; axis < 4; axis++) point[axis] = p[axis] + (q[axis] - p[axis]) * t;
         }
       }
+      if (written < 3) return;
+      count = written;
       l = r;
-      if (l.length < 3) return;
     }
     let s = 0,
       x0 = 1,
       x1 = -1,
       y0 = 1,
       y1 = -1;
-    l.forEach((p, i) => {
-      const q = l[(i + 1) % l.length],
+    for (let i = 0; i < count; i++) {
+      const p = l[i],
+        q = l[(i + 1) % count],
         x = p[0] / p[2],
         y = p[1] / p[2];
       s += (x * q[1]) / q[2] - (q[0] / q[2]) * y;
@@ -187,7 +198,7 @@ export function cria(F) {
       x1 = Math.max(x1, x);
       y0 = Math.min(y0, y);
       y1 = Math.max(y1, y);
-    });
+    }
     if (Math.abs(s) < 1e-8) return;
     a.x0 = Math.min(a.x0, x0);
     a.x1 = Math.max(a.x1, x1);
@@ -217,51 +228,70 @@ export function cria(F) {
       a,
     );
 
-  // Skip pool reflections if no water samples pass the depth test, such as when a building hides the pool.
-  let poolMesh = null,
-    query = null,
-    queryPending = false,
-    poolVisible = true,
-    detachPoolQuery = null;
-  function trackPoolVisibility() {
-    const m = waterQuality
-      ? F.grupo.children
-          .find((o) => o.name === 'agua')
-          ?.children.find((o) => o.name === 'agua-piscinas')
-      : null;
-    if ((m || null) === poolMesh) return;
-    detachPoolQuery?.();
-    detachPoolQuery = null;
-    if (query) gl.deleteQuery(query);
-    query = null;
-    queryPending = false;
-    poolVisible = true;
-    poolMesh = m || null;
-    if (!m) return;
-    query = gl.createQuery();
-    if (!query) return;
-    const before = m.onBeforeRender,
-      after = m.onAfterRender;
-    let queryActive = false;
-    m.onBeforeRender = function (...args) {
-      before.apply(this, args);
-      if (args[2] !== S.cam || queryPending || queryActive || collectingPrograms()) return;
-      gl.beginQuery(gl.ANY_SAMPLES_PASSED, query);
-      queryActive = true;
+  // Sample visibility on the real water draws and read only completed queries. An occluded
+  // result applies to the camera and surface transforms that produced it.
+  function trackWaterVisibility() {
+    const previous = [new T.Matrix4(), new T.Matrix4(), new T.Matrix4()],
+      sampled = [new T.Matrix4(), new T.Matrix4(), new T.Matrix4()];
+    let mesh, query, detach, active, pending, occluded;
+    return {
+      attach(next, lost = false) {
+        if (mesh === next) return;
+        detach?.(lost);
+        if (query && !lost) gl.deleteQuery(query);
+        mesh = next;
+        detach = query = null;
+        active = pending = occluded = false;
+        if (!next || !(query = gl.createQuery())) return;
+        const { onBeforeRender, onAfterRender } = next;
+        next.onBeforeRender = function (...args) {
+          onBeforeRender.apply(this, args);
+          if (args[2] !== S.cam || pending || active) return;
+          sampled[0].copy(S.cam.matrixWorld);
+          sampled[1].copy(S.cam.projectionMatrix);
+          sampled[2].copy(next.matrixWorld);
+          gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, query);
+          active = true;
+        };
+        next.onAfterRender = function (...args) {
+          if (active) {
+            gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
+            active = false;
+            pending = true;
+          }
+          onAfterRender.apply(this, args);
+        };
+        detach = (lost) => {
+          if (active && !lost) gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
+          next.onBeforeRender = onBeforeRender;
+          next.onAfterRender = onAfterRender;
+        };
+      },
+      visible() {
+        return (
+          mesh?.parent &&
+          mesh.visible &&
+          (!occluded ||
+            !previous[0].equals(S.cam.matrixWorld) ||
+            !previous[1].equals(S.cam.projectionMatrix) ||
+            !previous[2].equals(mesh.matrixWorld))
+        );
+      },
+      poll() {
+        if (!pending || !gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) return;
+        occluded = !gl.getQueryParameter(query, gl.QUERY_RESULT);
+        if (occluded) previous.forEach((matrix, i) => matrix.copy(sampled[i]));
+        pending = false;
+      },
     };
-    m.onAfterRender = function (...args) {
-      if (queryActive) {
-        gl.endQuery(gl.ANY_SAMPLES_PASSED);
-        queryActive = false;
-        queryPending = true;
-      }
-      after.apply(this, args);
-    };
-    detachPoolQuery = () => {
-      if (queryActive) gl.endQuery(gl.ANY_SAMPLES_PASSED);
-      m.onBeforeRender = before;
-      m.onAfterRender = after;
-    };
+  }
+  const poolVisibility = trackWaterVisibility(),
+    riverVisibility = trackWaterVisibility();
+  function syncWaterVisibility() {
+    if (contextLost) return;
+    const water = waterQuality && F.grupo.children.find((o) => o.name === 'agua');
+    poolVisibility.attach(water ? water.children.find((o) => o.name === 'agua-piscinas') : null);
+    riverVisibility.attach(waterQuality ? F.river?.mesh : null);
   }
 
   const POOL_SURFACE_HEIGHT = 0.327,
@@ -269,31 +299,53 @@ export function cria(F) {
   let waterQuality = 0,
     wetQuality = 0,
     cityQuality = 0,
-    floorEnabled = false;
+    floorEnabled = false,
+    contextLost = false;
   const localEye = new T.Vector3();
-  function selectMainPlane(orthographic, mpp) {
+  function selectMainPlane(orthographic, mpp, game) {
     const D = S.dentro;
     if (D) {
       if (!floorEnabled || !D.aberto || !D.caixa || !Number.isFinite(D.h)) return null;
       const y = D.h + (D.k ? 0.02 : 0.13),
         a = emptyBounds(),
         [x0, y0, x1, y1] = D.caixa,
-        J = F.jogo();
-      // The interior mesh is a direct scene child, so its bounds use the scene frame.
-      if (J && !orthographic) {
-        const p = J.pos;
-        const left = Math.max(x0, p.x - 12),
-          right = Math.min(x1, p.x + 12),
-          near = Math.max(-y1, p.z - 12),
-          far = Math.min(-y0, p.z + 12);
+        eye = orthographic ? null : game?.pos;
+      function projectFloor(left, near, right, far) {
+        if (eye) {
+          left = Math.max(left, eye.x - 12);
+          right = Math.min(right, eye.x + 12);
+          near = Math.max(near, eye.z - 12);
+          far = Math.min(far, eye.z + 12);
+        }
         if (left < right && near < far) projectRectangle(left, near, right, far, y, a);
-      } else projectRectangle(x0, -y1, x1, -y0, y, a);
-      return a.s > 0.01 ? { mode: 3, y, a, surface: D.aberto } : null;
+      }
+      // Rooms are in centimeters from the floor mesh's scene-space origin. Include the floor edge.
+      if (D.aberto.salas?.length) {
+        for (const room of D.aberto.salas) {
+          const x = x0 + room.x / 100,
+            z = -y1 + room.y / 100;
+          projectFloor(
+            x - 0.1,
+            z - 0.1,
+            x + room.largura / 100 + 0.1,
+            z + room.profundidade / 100 + 0.1,
+          );
+        }
+      } else projectFloor(x0, -y1, x1, -y0);
+      if (a.s <= 0.0012) return null;
+      let floorMesh;
+      if (!game && D.malhas)
+        for (const mesh of D.malhas.values())
+          if (mesh.parent && mesh.visible) {
+            floorMesh = mesh;
+            break;
+          }
+      return { mode: 3, y, a, surface: D.aberto, floorMesh };
     }
     if (!waterQuality || mpp >= 0.075) return null;
     const a = emptyBounds(),
       river = F.river;
-    if (poolVisible && poolMesh?.visible !== false) {
+    if (poolVisibility.visible()) {
       if (!orthographic) {
         localEye.setFromMatrixPosition(S.cam.matrixWorld);
         S.mundo.worldToLocal(localEye);
@@ -307,19 +359,64 @@ export function cria(F) {
         )
           projectRectangle(...q, POOL_SURFACE_HEIGHT, a, true);
     }
-    if (river?.mesh.parent && river.mesh.visible)
-      projectRectangle(...river.bounds, river.height, a, true);
+    if (riverVisibility.visible()) projectRectangle(...river.bounds, river.height, a, true);
     return a.s > 0.0012 ? { mode: 1, y: POOL_SURFACE_HEIGHT, a, surface: S.bairro } : null;
   }
-  function selectWetPlane(orthographic, mpp) {
+  const groundView = new T.Matrix4(),
+    groundWorld = new T.Matrix4(),
+    groundTriangle = [null, null, null];
+  let groundOutline, groundFaces, groundCorners, groundBounds, groundSurface;
+  function selectWetPlane(mpp) {
     if (!wetQuality || S.dentro || u.uMolhado.value <= 0.04 || mpp >= 0.045) return null;
-    const a = emptyBounds(),
-      e = S.cam.matrixWorld.elements,
-      r = orthographic ? 400 : 60,
-      x = orthographic ? 0 : e[12],
-      z = orthographic ? 0 : e[14];
-    projectRectangle(x - r, z - r, x + r, z + r, 0, a);
-    return a.s * u.uMolhado.value >= 0.01 ? { mode: 2, y: 0, a, surface: S.bairro } : null;
+    const surface = S.bairro,
+      ground = S.mundo.matrixWorld;
+    if (
+      !groundBounds ||
+      surface !== groundSurface ||
+      !groundView.equals(m4) ||
+      !groundWorld.equals(ground)
+    ) {
+      groundBounds = projectWetGround(surface?.base);
+      groundSurface = surface;
+      groundView.copy(m4);
+      groundWorld.copy(ground);
+    }
+    return groundBounds.s * u.uMolhado.value >= 0.0012
+      ? { mode: 2, y: 0, a: groundBounds, surface }
+      : null;
+  }
+  function projectWetGround(outline) {
+    const a = emptyBounds();
+    if (outline?.length >= 3) {
+      if (outline !== groundOutline) {
+        groundOutline = outline;
+        groundFaces = T.ShapeUtils.triangulateShape(
+          outline.map(([x, y]) => new T.Vector2(x, y)),
+          [],
+        );
+        groundCorners = outline.map(() => new Float64Array(4));
+      }
+      // The asphalt follows this concave outline. Triangles clip independently at the view edges.
+      for (let i = 0; i < outline.length; i++) {
+        const [x, y] = outline[i],
+          p = groundCorners[i];
+        v4.set(x, -0.02, -y, 1).applyMatrix4(S.mundo.matrixWorld).applyMatrix4(m4);
+        p[0] = v4.x;
+        p[1] = v4.y;
+        p[2] = v4.w;
+        p[3] = v4.z;
+      }
+      for (const [i, j, k] of groundFaces) {
+        groundTriangle[0] = groundCorners[i];
+        groundTriangle[1] = groundCorners[j];
+        groundTriangle[2] = groundCorners[k];
+        clipPolygon(groundTriangle, a);
+      }
+    } else if (F.Q.base) {
+      const [x0, y0, x1, y1] = F.Q.base;
+      projectRectangle(x0, -y1, x1, -y0, 0, a, true);
+    }
+    return a;
   }
 
   /* Rendering */
@@ -576,15 +673,17 @@ export function cria(F) {
       b[k] = Math.max(b[k], p[k] + 3);
     }
   }
-  function renderEnvironmentCube(scene) {
+  function renderEnvironmentCube(scene, hadReceiver) {
     const J = F.jogo(),
       k = u.refCubo.value;
     if (J !== cubeGame) {
       clearCube();
       cubeGame = J;
+      hadReceiver = false;
     }
     if (!J) return;
     const enabled = !S.dentro;
+    if (enabled && !hadReceiver) return;
     k.y = Math.min(1, k.y + dt * 1.6);
     if (!enabled || !u.refCubo1.value) k.x = Math.max(0, k.x - dt * 3);
     else k.x = Math.min(1, k.x + dt * 3);
@@ -648,11 +747,13 @@ export function cria(F) {
   }
 
   let renderingReflection = false,
+    trackingCityReceivers = false,
+    cityReceiverDrawn = false,
     dt = 0.016;
   function clearPlane(state) {
     state.plane.set(0, 0, 0);
     state.map.value = null;
-    state.surface = null;
+    state.surface = state.floorMesh = null;
   }
   function disposePlane(state) {
     clearPlane(state);
@@ -663,15 +764,36 @@ export function cria(F) {
     u.refMapaChao.value = main.plane.y === 3 ? main.map.value : wet.map.value;
   }
   function clearCube() {
+    cityReceiverDrawn = false;
     u.refCubo0.value = u.refCubo1.value = null;
     u.refCubo.value.set(0, 1);
     face = -1;
     nextCube = cubeFrame = 0;
     foco.x = 1e9;
   }
+  function onContextLost() {
+    contextLost = true;
+    poolVisibility.attach(null, true);
+    riverVisibility.attach(null, true);
+    trackingCityReceivers = false;
+    disposePlane(main);
+    disposePlane(wet);
+    rawTarget.dispose();
+    clearCube();
+    cubeTargets.forEach((target) => target.dispose());
+    bindGroundTexture();
+  }
+  function onContextRestored() {
+    contextLost = false;
+    syncWaterVisibility();
+    S.sujo = true;
+  }
   // The saved projection accounts for camera motion between updates.
   function needsCapture(state, request, cam, now) {
-    if (!request) return false;
+    if (!request) {
+      state.needsVisibleCapture = true;
+      return false;
+    }
     if (
       state.plane.y !== request.mode ||
       state.plane.x !== request.y ||
@@ -682,17 +804,53 @@ export function cria(F) {
     }
     const e = cam.matrixWorld.elements,
       l = state.camera.elements,
-      scale = cam.projectionMatrix.elements[5];
+      scale = cam.projectionMatrix.elements[5],
+      savedScale = state.projection.elements[5];
     if (
+      state.width !== S.canvas.width ||
+      state.height !== S.canvas.height ||
       Math.abs(e[8] - l[8]) + Math.abs(e[9] - l[9]) + Math.abs(e[10] - l[10]) > 0.02 ||
-      Math.abs(scale - state.scale) > 0.025 * scale
+      Math.abs(scale - savedScale) > 0.025 * scale
     )
       return true;
+    if (request.floorMesh && cam.isOrthographicCamera) {
+      // In visit mode only a settled floor can reuse its capture for longer. Wall motion and
+      // shadow invalidations take the normal update path, with a refresh after the motion ends.
+      if (
+        state.floorMesh !== request.floorMesh ||
+        R.shadowMap.needsUpdate ||
+        Math.abs(F.hora - state.hour) > 0.015
+      )
+        return true;
+      if (
+        state.camera.equals(cam.matrixWorld) &&
+        state.projection.equals(cam.projectionMatrix) &&
+        !request.floorMesh.userData.muros?.pedido
+      )
+        return now - state.last >= 200;
+    }
     if (request.mode === 3 && F.movel && cam.isOrthographicCamera) {
       const moved = Math.hypot(e[12] - l[12], e[13] - l[13], e[14] - l[14]);
       return moved > 0.35 || now - state.last >= (moved > 0.01 ? 60 : 200);
     }
     const high = (request.mode === 1 ? waterQuality : request.mode === 2 ? wetQuality : 1) === 2;
+    if (F.movel && request.mode !== 3) {
+      const p = cam.projectionMatrix.elements,
+        saved = state.projection.elements;
+      // Reuse the captured world projection until camera movement or the refresh interval
+      // calls for a new capture. A newly visible receiver also needs a fresh capture.
+      return (
+        state.needsVisibleCapture ||
+        Math.hypot(e[12] - l[12], e[13] - l[13], e[14] - l[14]) > 0.35 ||
+        Math.abs(p[0] - saved[0]) > 0.025 * p[0] ||
+        Math.abs(p[8] - saved[8]) + Math.abs(p[9] - saved[9]) > 0.015 ||
+        p[10] !== saved[10] ||
+        p[11] !== saved[11] ||
+        Math.abs(p[12] - saved[12]) + Math.abs(p[13] - saved[13]) > 0.015 ||
+        p[14] !== saved[14] ||
+        now - state.last >= (high ? 32 : 50)
+      );
+    }
     return ++state.frame >= (high ? 1 : 2) && now - state.last > (high ? 8 : 12);
   }
   function updatePlane(scene, state, request, cam, now) {
@@ -703,10 +861,15 @@ export function cria(F) {
     state.plane.y = request.mode;
     state.targetMode = request.mode;
     state.surface = request.surface;
+    state.floorMesh = request.floorMesh;
     state.camera.copy(cam.matrixWorld);
+    state.projection.copy(cam.projectionMatrix);
+    state.width = S.canvas.width;
+    state.height = S.canvas.height;
+    state.hour = F.hora;
     state.last = now;
     state.frame = 0;
-    state.scale = cam.projectionMatrix.elements[5];
+    state.needsVisibleCapture = false;
   }
   function fadePlane(state, request) {
     if (!state.map.value) return;
@@ -714,20 +877,27 @@ export function cria(F) {
     if (!state.plane.z && !request) clearPlane(state);
   }
   const previous = S.cena.onBeforeRender;
+  const previousAfter = S.cena.onAfterRender;
+  S.cena.onAfterRender = function (...args) {
+    if (args[2] === S.cam) trackingCityReceivers = false;
+    previousAfter.apply(this, args);
+  };
   S.cena.onBeforeRender = function (...x) {
     if (renderingReflection) return;
     previous.apply(this, x);
-    // Compile-only passes must not publish textures or advance incomplete cube faces.
     if (
+      contextLost ||
       x.length < 4 ||
       x[2] !== S.cam ||
-      collectingPrograms() ||
       !(cityQuality || waterQuality || wetQuality || floorEnabled)
     )
       return;
+    const hadReceiver = cityReceiverDrawn;
+    cityReceiverDrawn = false;
+    trackingCityReceivers = false;
     renderingReflection = true;
     try {
-      if (cityQuality) renderEnvironmentCube(this);
+      if (cityQuality) renderEnvironmentCube(this, hadReceiver);
       if (!(waterQuality || wetQuality || floorEnabled)) return;
       const cam = S.cam,
         orthographic = !cam.isPerspectiveCamera,
@@ -743,8 +913,9 @@ export function cria(F) {
         (indoor ? main.plane.y !== 3 || main.surface !== indoor.aberto : main.plane.y === 3)
       )
         clearPlane(main);
-      const mainRequest = selectMainPlane(orthographic, mpp),
-        wetRequest = selectWetPlane(orthographic, mpp),
+      if (!indoor && waterQuality) syncWaterVisibility();
+      const mainRequest = selectMainPlane(orthographic, mpp, F.jogo()),
+        wetRequest = selectWetPlane(mpp),
         updateMain = needsCapture(main, mainRequest, cam, now),
         updateWet = needsCapture(wet, wetRequest, cam, now);
       // Both textures remain available while captures alternate when both are due.
@@ -756,12 +927,31 @@ export function cria(F) {
     } finally {
       bindGroundTexture();
       renderingReflection = false;
+      trackingCityReceivers = cityQuality && !S.dentro;
     }
   };
   return {
+    markCityReceiver(scene, camera, geometry, object, group) {
+      if (!trackingCityReceivers || cityReceiverDrawn || scene !== S.cena || camera !== S.cam)
+        return;
+      if (object.isBatchedMesh) {
+        cityReceiverDrawn = object._multiDrawCount > 0;
+        return;
+      }
+      if (object.isInstancedMesh && !object.count) return;
+      const range = geometry.drawRange,
+        start = Math.max(range.start, group?.start ?? 0),
+        end = Math.min(
+          range.start + range.count,
+          group ? group.start + group.count : Infinity,
+          geometry.index?.count ?? geometry.attributes.position?.count ?? 0,
+        );
+      cityReceiverDrawn = end - start >= 3;
+    },
     refez() {
-      trackPoolVisibility();
+      syncWaterVisibility();
       lastListUpdate = 0;
+      groundBounds = null;
       clearPlane(main);
       clearPlane(wet);
       bindGroundTexture();
@@ -772,7 +962,15 @@ export function cria(F) {
         nextCity = master ? (F.q.cityReflection ?? 1) : 0,
         nextWater = master ? (F.q.waterMirror ?? 1) : 0,
         nextFloor = master > 1,
-        nextWet = nextFloor ? (F.q.wetMirror ?? 1) : 0;
+        nextWet = nextFloor ? (F.q.wetMirror ?? 1) : 0,
+        wasEnabled = cityQuality || waterQuality || wetQuality || floorEnabled,
+        nextEnabled = nextCity || nextWater || nextWet || nextFloor;
+      if (nextEnabled && !wasEnabled) contextLost = gl.isContextLost();
+      else if (wasEnabled && !nextEnabled) {
+        canvas.removeEventListener('webglcontextlost', onContextLost);
+        canvas.removeEventListener('webglcontextrestored', onContextRestored);
+        contextLost = false;
+      }
       if (cityQuality && !nextCity) {
         clearCube();
         cubeTargets.forEach((target) => target.dispose());
@@ -787,14 +985,16 @@ export function cria(F) {
       wetQuality = nextWet;
       floorEnabled = nextFloor;
       bindGroundTexture();
-      trackPoolVisibility();
+      syncWaterVisibility();
+      if (nextEnabled && !wasEnabled) {
+        canvas.addEventListener('webglcontextlost', onContextLost);
+        canvas.addEventListener('webglcontextrestored', onContextRestored);
+      }
     },
     passo(d) {
       dt = d;
-      if (queryPending && gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) {
-        poolVisible = !!gl.getQueryParameter(query, gl.QUERY_RESULT);
-        queryPending = false;
-      }
+      poolVisibility.poll();
+      riverVisibility.poll();
     },
   };
 }

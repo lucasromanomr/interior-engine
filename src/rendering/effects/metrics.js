@@ -1,5 +1,6 @@
 export function createFrameMetrics(F, gl) {
   const element = Object.assign(document.createElement('div'), { id: 'fxfps', hidden: true });
+  const canvas = F.S.render.domElement;
   element.ariaHidden = 'true';
 
   let windowStart = 0,
@@ -14,23 +15,56 @@ export function createFrameMetrics(F, gl) {
     cpuSamples = 0;
   let gpuTime = 0,
     gpuSamples = 0,
-    rendered;
+    rendered,
+    monitoring = false,
+    contextLost = false;
 
-  function clearSamples() {
-    if (query) gl.deleteQuery(query);
+  function resetSamples() {
+    if (query && !contextLost && !gl.isContextLost()) gl.deleteQuery(query);
     query = null;
+    rendered = false;
     frameTimes.length = 0;
     previousFrame = cpuTime = cpuSamples = gpuTime = gpuSamples = 0;
   }
 
-  document.addEventListener('visibilitychange', () => {
+  function onVisibilityChange() {
     windowStart = 0;
-    clearSamples();
-  });
+    resetSamples();
+  }
+
+  function onContextLost() {
+    contextLost = true;
+    extension = undefined;
+    onVisibilityChange();
+  }
+
+  function onContextRestored() {
+    contextLost = false;
+    onVisibilityChange();
+  }
+
+  function clearSamples() {
+    resetSamples();
+    if (!monitoring) return;
+    monitoring = false;
+    extension = undefined;
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    canvas.removeEventListener('webglcontextlost', onContextLost);
+    canvas.removeEventListener('webglcontextrestored', onContextRestored);
+  }
 
   // Poll completed GPU queries without waiting for the driver.
   F.medeInicio = () => {
     if (element.hidden || document.hidden) return;
+    // The live frame loop starts measuring only after the visual panel is installed.
+    if (!monitoring) {
+      monitoring = true;
+      contextLost = gl.isContextLost();
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      canvas.addEventListener('webglcontextlost', onContextLost);
+      canvas.addEventListener('webglcontextrestored', onContextRestored);
+    }
+    if (contextLost) return;
     if (extension === undefined) extension = gl.getExtension('EXT_disjoint_timer_query_webgl2');
     if (query && gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) {
       if (!gl.getParameter(extension.GPU_DISJOINT_EXT)) {
@@ -45,7 +79,7 @@ export function createFrameMetrics(F, gl) {
   };
 
   F.medeFim = () => {
-    if (element.hidden || document.hidden || !rendered) return;
+    if (element.hidden || document.hidden || contextLost || !rendered) return;
     cpuTime += performance.now() - frameStart;
     cpuSamples++;
     if (previousFrame) frameTimes.push({ time: frameStart, ms: frameStart - previousFrame });
@@ -53,6 +87,7 @@ export function createFrameMetrics(F, gl) {
   };
 
   function beginRender() {
+    if (contextLost) return false;
     renderedFrames++;
     rendered = true;
     if (element.hidden || !extension || query || cpuSamples % 6 !== 0) return false;

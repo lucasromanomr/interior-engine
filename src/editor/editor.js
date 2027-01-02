@@ -165,6 +165,7 @@ const {
 
 /* ---------- Scene ---------- */
 const canvas = $('cena'),
+  neighborhoodView = $('quarteirao'),
   scene = new T.Scene(),
   viewCamera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 400);
 let render;
@@ -219,12 +220,14 @@ let lines = null,
   az = Math.PI / 4,
   zoom = 1,
   pan = new T.Vector2(),
-  dirty = true;
+  frameRequest = 0;
+const editorVisible = () => neighborhoodView.hidden && !document.hidden;
 const markDirty = () => {
-    dirty = true;
+    if (!frameRequest && editorVisible()) frameRequest = requestAnimationFrame(renderFrame);
   },
   invalidateShadows = () => {
     render.shadowMap.needsUpdate = true;
+    markDirty();
   };
 const disposeGeometry = (g) =>
   g.traverse((o) => {
@@ -405,9 +408,8 @@ function syncScene() {
   if (!drag && !pendingPlacement) buildFloorStack();
   pinSelectedWallObjects();
   updateWalls();
-  invalidateShadows();
   markSelection();
-  markDirty();
+  invalidateShadows();
 }
 function markSelection() {
   const o = selectedId && findObject(selectedId);
@@ -535,10 +537,7 @@ function buildWalls() {
     abertas = new Set(openRooms().map((s) => s.id));
   walls = new Muros(
     listWalls(roomGroup, (id) => !activeProject.salas || abertas.has(id)),
-    () => {
-      invalidateShadows();
-      markDirty();
-    },
+    invalidateShadows,
   );
   scene.add(walls.g);
   if (antes) {
@@ -566,6 +565,7 @@ function updateWalls(ja) {
   if (!walls) return;
   quartoParedes = quarterTurns;
   const novo = !usesCutaway(),
+    visibilityChanged = novo !== walls.g.visible,
     a = Math.PI / 4 + (quarterTurns * Math.PI) / 2,
     abertas = openRooms();
   walls.g.visible = novo;
@@ -584,7 +584,8 @@ function updateWalls(ja) {
   const todas = modoParede() === 'baixas';
   if (todas) for (const w of walls.fixos) loweredWalls.add(w.chave);
   walls.poe((k) => loweredWalls.has(k), ja || !novo);
-  markDirty();
+  if (visibilityChanged) invalidateShadows();
+  else markDirty();
 }
 // Find the room under the object, visible wall, or floor beneath the cursor.
 function roomUnderPointer(a) {
@@ -791,6 +792,7 @@ function buildFloorStack() {
     if (pilhaG) {
       scene.remove(pilhaG);
       pilhaG = null;
+      invalidateShadows();
     }
     chavePilha = '';
     return;
@@ -834,19 +836,16 @@ function buildFloorStack() {
       g.traverse((o) => o.geometry?.dispose());
     }
   scene.add(pilhaG);
-  markDirty();
+  invalidateShadows();
 }
 const visibleRotations = (C) => {
   let g = [0, 90, 180, 270].filter((k) => isWallUpright(C, k));
   if (!g.length) g = [0, 90, 180, 270].filter(facesCamera);
   return g.length ? g : [0];
 };
-function camera() {
-  if (!roomGroup) return;
+function camera(w, h) {
   const baixo = showsBuilding() && !singleFloor ? (activeProject.predio.andar * PE) / 100 : 0,
     C = hasRooms() ? (baixo ? stackEnvelope() : roomEnvelope(openRooms())) : standaloneRoom(),
-    w = canvas.clientWidth || 1,
-    h = canvas.clientHeight || 1,
     W = C.largura / 100,
     D = C.profundidade / 100,
     H = activeProject.comodo.altura / 100,
@@ -1000,29 +999,51 @@ function openItem(id) {
   updateInspector();
 }
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const rendererSize = new T.Vector2();
 function renderFrame() {
-  const pickObject = Math.PI / 4 + (quarterTurns * Math.PI) / 2,
-    d = pickObject - az;
-  if (d) {
-    if (quadroPilha !== quarterTurns) buildFloorStack();
-    if (quartoParedes !== quarterTurns) updateWalls();
-    invalidateShadows();
-    az = Math.abs(d) < 0.004 || reducedMotion.matches ? pickObject : az + d * 0.2;
-    dirty = true;
-  }
-  if (dirty) {
-    dirty = false;
-    camera();
+  const targetAzimuth = Math.PI / 4 + (quarterTurns * Math.PI) / 2;
+  // Keep this request pending while preparing the frame so synchronous changes coalesce.
+  try {
+    if (!roomGroup || !editorVisible()) return;
+    const width = canvas.clientWidth,
+      height = canvas.clientHeight;
+    if (!width || !height) return;
+    const pixelRatio = Math.min(2, devicePixelRatio);
+    render.getSize(rendererSize);
+    if (
+      width !== rendererSize.x ||
+      height !== rendererSize.y ||
+      pixelRatio !== render.getPixelRatio()
+    )
+      render.setDrawingBufferSize(width, height, pixelRatio);
+
+    const delta = targetAzimuth - az;
+    if (delta) {
+      if (quadroPilha !== quarterTurns) buildFloorStack();
+      if (quartoParedes !== quarterTurns) updateWalls();
+      invalidateShadows();
+      az = Math.abs(delta) < 0.004 || reducedMotion.matches ? targetAzimuth : az + delta * 0.2;
+    }
+    camera(width, height);
     render.render(scene, viewCamera);
+  } finally {
+    frameRequest = 0;
   }
-  requestAnimationFrame(renderFrame);
+  if (az !== targetAzimuth) markDirty();
 }
-new ResizeObserver(() => {
-  render.setPixelRatio(Math.min(2, devicePixelRatio));
-  render.setSize(canvas.clientWidth, canvas.clientHeight, false);
-  camera();
-  render.render(scene, viewCamera);
-}).observe($('area'));
+new ResizeObserver(markDirty).observe(canvas);
+function watchPixelRatio() {
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener(
+    'change',
+    () => {
+      watchPixelRatio();
+      markDirty();
+    },
+    { once: true },
+  );
+}
+watchPixelRatio();
+canvas.addEventListener('webglcontextrestored', invalidateShadows);
 
 /* ---------- History and storage ---------- */
 let noticeTimeout;
@@ -1997,22 +2018,19 @@ function updateInspector() {
 let doCatalogo = null,
   thumbnail = null;
 // Render thumbnails only as catalog items enter view.
-const previewCamera = new IntersectionObserver(
+const previewObserver = new IntersectionObserver(
     (l) => {
-      for (const i of l)
-        if (i.isIntersecting) {
-          previewCamera.unobserve(i.target);
-          previewQueue.push(i.target);
-        }
-      renderThumbnails();
+      for (const entry of l) {
+        if (entry.isIntersecting) previewQueue.add(entry.target);
+        else previewQueue.delete(entry.target);
+      }
+      void renderThumbnails();
     },
     { root: $('lista'), rootMargin: '300px' },
   ),
-  previewQueue = [];
+  previewQueue = new Set();
 let takingPreview = false;
-async function renderThumbnails() {
-  if (takingPreview) return;
-  takingPreview = true;
+function drawThumbnail(button) {
   if (!thumbnail) {
     const r = new T.WebGLRenderer({ antialias: true, alpha: true }),
       s = new T.Scene(),
@@ -2023,21 +2041,9 @@ async function renderThumbnails() {
     thumbnail = { r, s, c: new T.OrthographicCamera(-1, 1, 0.72, -0.72, 0.1, 40) };
   }
   const { r, s, c } = thumbnail;
-  while (previewQueue.length) {
-    const b = previewQueue.shift();
-    await new Promise((f) => setTimeout(f, 4));
-    if (b.hidden) {
-      previewCamera.observe(b);
-      continue;
-    }
-    if (MODULOS[b.dataset.m].arquivo)
-      try {
-        await MODELOS.garante([b.dataset.m]);
-      } catch {
-        continue;
-      }
-    const g = criarModulo({ id: 'x', modulo: b.dataset.m }),
-      cx = new T.Box3().setFromObject(g),
+  const g = criarModulo({ id: 'x', modulo: button.dataset.m });
+  try {
+    const cx = new T.Box3().setFromObject(g),
       m = cx.getCenter(new T.Vector3()),
       t = cx.getSize(new T.Vector3());
     s.add(g);
@@ -2046,12 +2052,53 @@ async function renderThumbnails() {
     c.zoom = Math.min(1.9 / ((t.x + t.z) * 0.72), 1.38 / ((t.x + t.z) * 0.41 + t.y * 0.82));
     c.updateProjectionMatrix();
     r.render(s, c);
-    b.firstChild.src = r.domElement.toDataURL();
+    button.firstChild.src = r.domElement.toDataURL();
+  } finally {
     s.remove(g);
     disposeGeometry(g);
   }
-  takingPreview = false;
 }
+async function renderThumbnails() {
+  if (takingPreview || !previewQueue.size || !editorVisible()) return;
+  takingPreview = true;
+  try {
+    while (previewQueue.size && editorVisible()) {
+      const button = previewQueue.values().next().value;
+      await new Promise((resolve) => setTimeout(resolve, 4));
+      if (!editorVisible()) break;
+      if (!previewQueue.has(button)) continue;
+      if (button.hidden || !button.isConnected) {
+        previewQueue.delete(button);
+        continue;
+      }
+      const moduleId = button.dataset.m;
+      try {
+        if (MODULOS[moduleId].arquivo) await MODELOS.garante([moduleId]);
+      } catch {
+        previewQueue.delete(button);
+        previewObserver.unobserve(button);
+        continue;
+      }
+      if (!editorVisible()) break;
+      if (!previewQueue.delete(button) || button.hidden || !button.isConnected) continue;
+      previewObserver.unobserve(button);
+      try {
+        drawThumbnail(button);
+      } catch (error) {
+        console.error('Catalog thumbnail:', moduleId, error);
+      }
+    }
+  } finally {
+    takingPreview = false;
+  }
+}
+function resumeEditor() {
+  if (!editorVisible()) return;
+  markDirty();
+  void renderThumbnails();
+}
+new MutationObserver(resumeEditor).observe(neighborhoodView, { attributeFilter: ['hidden'] });
+document.addEventListener('visibilitychange', resumeEditor);
 const normalizeSearch = (t) =>
   t
     .normalize('NFD')
@@ -2118,7 +2165,7 @@ for (const [m, M] of Object.entries(MODULOS)
   b.dataset.m = m;
   b.draggable = false;
   $('lista').append(b);
-  previewCamera.observe(b);
+  previewObserver.observe(b);
   let c = null;
   b.addEventListener('pointerdown', (e) => {
     if (e.button) return;
@@ -2969,7 +3016,6 @@ function initializeEditor(guardado) {
     showNotice('Casa nova gerada. Desfazer traz o seu Atlas de volta.');
   }
   showGeneratorPanel(true);
-  requestAnimationFrame(renderFrame);
   window.claude?.hot?.snapshot?.(() => ({
     estado: pendingPlacement ? JSON.parse(pendingPlacement.antes) : activeProject,
   }));

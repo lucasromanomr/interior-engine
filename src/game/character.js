@@ -50,6 +50,8 @@ const SHIRT_MESHES = ['camiseta', 'longa', 'moletom', 'social'],
 const STRIDE_LENGTH = { andar: (2 * 0.375) / 0.52, correr: (2 * 0.33) / 0.27 }; // Meters per cycle, matching the stride in the Blender script.
 let modelBytes;
 class Character {
+  #resources = new Set();
+
   static async cria() {
     modelBytes ||= fetch(new URL('../../data/character.glb', import.meta.url)).then((r) => {
       if (!r.ok) throw Error('personagem.glb: ' + r.status);
@@ -88,8 +90,21 @@ class Character {
     });
     const skinnedMeshes = [];
     this.shirtMeshes = {};
+    // Record ownership before material deduplication and before gameplay can attach props.
+    this.#resources.add(this.fantasma);
     scene.traverse((o) => {
-      if (o.isSkinnedMesh) skinnedMeshes.push(o);
+      if (o.geometry) this.#resources.add(o.geometry);
+      if (o.material) {
+        for (const material of Array.isArray(o.material) ? o.material : [o.material]) {
+          this.#resources.add(material);
+          for (const value of Object.values(material))
+            if (value?.isTexture) this.#resources.add(value);
+        }
+      }
+      if (o.isSkinnedMesh) {
+        skinnedMeshes.push(o);
+        this.#resources.add(o.skeleton);
+      }
     });
     for (const o of skinnedMeshes) {
       o.material = this.mats[o.material.name] ||= o.material;
@@ -172,8 +187,19 @@ class Character {
     this.chao.rotation.x = -PI / 2;
     this.chao.position.y = 0.015;
     this.g.add(this.chao);
+    this.#resources.add(this.chao.geometry).add(this.chao.material).add(this.chao.material.map);
     this.veste(0);
     this.passo(0.001, 0);
+  }
+  dispose() {
+    const resources = this.#resources;
+    if (!resources) return;
+    this.#resources = null;
+    this.g.removeFromParent();
+    this.mixer.stopAllAction();
+    this.mixer.uncacheRoot(this.mixer.getRoot());
+    this.clips = {};
+    for (const resource of resources) resource.dispose();
   }
   veste(i) {
     this.roupa = (i + OUTFITS.length) % OUTFITS.length;

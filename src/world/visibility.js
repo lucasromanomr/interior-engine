@@ -18,8 +18,11 @@ export function clipGroup(group, planes) {
     if (!clippedMaterials.has(key)) {
       const material = original.clone();
       material.name = original.name;
-      material.onBeforeCompile = original.onBeforeCompile;
-      material.customProgramCacheKey = original.customProgramCacheKey;
+      // Standalone effects can replace the inherited compile hook after clipping.
+      if (Object.hasOwn(original, 'onBeforeCompile'))
+        material.onBeforeCompile = original.onBeforeCompile;
+      if (Object.hasOwn(original, 'customProgramCacheKey'))
+        material.customProgramCacheKey = original.customProgramCacheKey;
       material.clippingPlanes = intersection ? planes : [planes];
       material.clipIntersection = intersection;
       material.clipShadows = planes === roofPlane;

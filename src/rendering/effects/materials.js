@@ -392,69 +392,67 @@ const setAttributes = (g, l) => {
 
 // Pack 256 × 256 furniture textures into a texture array. Layer 0 is white. Upload each image directly to the GPU.
 function camadas(R) {
-  const onde = new Map(),
-    livres = [];
-  let n = 1,
-    tex = null,
-    vazia = false;
-  const nova = (q) =>
-    Object.assign(new T.DataArrayTexture(null, TEXTURE_SIZE, TEXTURE_SIZE, q), {
+  const MAX_LAYERS = 256,
+    layers = new Map(),
+    freeLayers = [],
+    imageSource = new T.Texture(),
+    destination = new T.Vector3(),
+    context = R.getContext();
+  let whiteSource,
+    nextLayer = 1,
+    atlas = null,
+    contextGeneration = 0,
+    atlasGeneration = 0;
+  const onContextRestored = () => contextGeneration++;
+  const createAtlas = (depth) => {
+    const texture = Object.assign(new T.DataArrayTexture(null, TEXTURE_SIZE, TEXTURE_SIZE, depth), {
       colorSpace: T.SRGBColorSpace,
       wrapS: T.RepeatWrapping,
       wrapT: T.RepeatWrapping,
       magFilter: T.LinearFilter,
       minFilter: T.LinearMipmapLinearFilter,
       generateMipmaps: true,
+      mipmapsAutoUpdate: false,
+      unpackAlignment: 4,
       anisotropy: Math.min(4, R.capabilities.getMaxAnisotropy()),
-      needsUpdate: true,
-      onUpdate() {
-        vazia = true;
-      },
     });
-  // With dataReady set to false, Three.js reserves storage only.
-  const abre = (t) => {
-      t.source.dataReady = false;
-      R.initTexture(t);
-      vazia = false;
-      return t;
-    },
-    liga = (t) => {
-      const gl = R.getContext();
-      R.state.activeTexture(gl.TEXTURE0);
-      R.state.bindTexture(gl.TEXTURE_2D_ARRAY, R.properties.get(t).__webglTexture);
-      return gl;
-    };
-  const poe = (t, i, f, vira) => {
-      const gl = liga(t);
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, vira);
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-      gl.texSubImage3D(
-        gl.TEXTURE_2D_ARRAY,
-        0,
-        0,
-        0,
-        i,
-        TEXTURE_SIZE,
-        TEXTURE_SIZE,
-        1,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        f,
-      );
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    },
-    fecha = (t) => {
-      const gl = liga(t);
-      gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
-      R.state.unbindTexture();
-    };
-  const pinta = (t, { i, de }) => poe(t, i, de.image, de.flipY),
-    branca = (t) => poe(t, 0, new Uint8Array(TEXTURE_SIZE * TEXTURE_SIZE * 4).fill(255), false);
+    // Allocate the full mip chain without a CPU atlas or an initial mipmap generation.
+    texture.source.dataReady = false;
+    texture.needsUpdate = true;
+    return texture;
+  };
+  const upload = (texture, layer, last) => {
+    const map = layer?.map;
+    // An uninitialized source keeps r188 on the direct image upload path even when the map is already rendered.
+    imageSource.image = map?.image ?? null;
+    const source = map
+      ? imageSource
+      : (whiteSource ||= new T.DataTexture(
+          new Uint8Array(TEXTURE_SIZE * TEXTURE_SIZE * 4).fill(255),
+          TEXTURE_SIZE,
+          TEXTURE_SIZE,
+        ));
+    texture.flipY = map?.flipY ?? false;
+    texture.mipmapsAutoUpdate = last;
+    try {
+      R.copyTextureToTexture(source, texture, null, destination.set(0, 0, layer?.index ?? 0));
+    } finally {
+      texture.mipmapsAutoUpdate = false;
+      texture.flipY = false;
+      imageSource.image = null;
+    }
+  };
+  const restoreAtlas = () => {
+    if (!atlas || atlasGeneration === contextGeneration || context.isContextLost()) return;
+    R.initTexture(atlas);
+    const ready = [...layers.values()].filter((layer) => layer.ready);
+    upload(atlas, null, !ready.length);
+    for (const [index, layer] of ready.entries()) upload(atlas, layer, index === ready.length - 1);
+    if (!context.isContextLost()) atlasGeneration = contextGeneration;
+  };
   return {
     get tex() {
-      return tex;
+      return atlas;
     },
     cabe: (t) =>
       t.image?.width === TEXTURE_SIZE &&
@@ -469,79 +467,83 @@ function camadas(R) {
       !t.rotation &&
       t.colorSpace === T.SRGBColorSpace,
     // Reserve and return the layers for the textures. Reuse layers with no remaining references.
-    pega(l) {
-      const novas = [...new Map(l.map((t) => [t.source.uuid, t])).values()],
-        falta = novas.filter((t) => !onde.has(t.source.uuid));
-      for (const t of novas) {
-        const o = onde.get(t.source.uuid);
-        if (o) o.usos++;
+    pega(maps) {
+      const requested = new Map(maps.map((map) => [map.source.uuid, map])),
+        missing = [...requested].filter(([key]) => !layers.has(key)),
+        evictable = [...layers].filter(([key, layer]) => !layer.refs && !requested.has(key));
+      if (1 + layers.size + missing.length - evictable.length > MAX_LAYERS) return null;
+      if (missing.length > freeLayers.length + (atlas?.image.depth ?? 0) - nextLayer) {
+        for (const [key, layer] of evictable) {
+          freeLayers.push(layer.index);
+          layers.delete(key);
+        }
       }
-      if (falta.length > livres.length + (tex?.image.depth || 0) - n)
-        for (const [k, o] of onde)
-          if (!o.usos) {
-            livres.push(o.i);
-            onde.delete(k);
-          }
-      for (const t of falta) onde.set(t.source.uuid, { i: livres.pop() ?? n++, usos: 1, de: t });
-      const minhas = new Set(falta.map((t) => onde.get(t.source.uuid)));
-      let solto = false;
+      for (const [key, map] of missing)
+        layers.set(key, { index: freeLayers.pop() ?? nextLayer++, refs: 0, map, ready: false });
+      const pending = missing.map(([key]) => layers.get(key));
+      for (const key of requested.keys()) layers.get(key).refs++;
+      let released = false;
       return {
-        // Keep the previous texture active until the larger replacement is populated.
+        // A replacement becomes visible only after every layer and its mipmaps are ready.
         *pinta() {
-          let t = tex,
-            faz = [...minhas];
-          if (!t || n > t.image.depth) {
-            t = abre(nova(Math.min(256, Math.ceil(n / 64) * 64)));
-            branca(t);
-            faz = [...onde.values()];
-          }
+          const replacing = !atlas || nextLayer > atlas.image.depth;
+          if (!replacing && !pending.length) return;
+          const target = replacing ? createAtlas(Math.ceil(nextLayer / 64) * 64) : atlas,
+            uploads = replacing ? [null, ...layers.values()] : pending;
+          if (!atlas) R.domElement.addEventListener('webglcontextrestored', onContextRestored);
           try {
-            for (const o of faz) {
-              pinta(t, o);
-              minhas.delete(o);
-              yield;
-            }
-            if (faz.length) fecha(t);
-          } finally {
-            if (t !== tex) {
-              if (minhas.size) t.dispose();
-              else {
-                tex?.dispose();
-                tex = t;
+            let generation = -1,
+              index = 0;
+            while (index < uploads.length) {
+              if (context.isContextLost()) {
+                yield 'quadro';
+                continue;
               }
+              if (generation !== contextGeneration) {
+                generation = contextGeneration;
+                index = 0;
+                if (replacing) R.initTexture(target);
+                else restoreAtlas();
+                if (context.isContextLost()) continue;
+              }
+              upload(target, uploads[index], index === uploads.length - 1);
+              if (context.isContextLost()) continue;
+              if (++index < uploads.length) yield;
             }
+            if (replacing) {
+              atlas?.dispose();
+              atlas = target;
+              atlasGeneration = generation;
+            }
+            for (const layer of pending) layer.ready = true;
+          } finally {
+            if (target !== atlas) target.dispose();
+            if (!atlas) R.domElement.removeEventListener('webglcontextrestored', onContextRestored);
           }
         },
-        de: (t) => onde.get(t.source.uuid).i,
+        de: (map) => layers.get(map.source.uuid).index,
         solta() {
-          if (solto) return;
-          solto = true;
-          for (const t of novas) {
-            const o = onde.get(t.source.uuid);
-            if (!o) continue;
-            o.usos--;
-            if (minhas.has(o)) {
-              onde.delete(t.source.uuid);
-              livres.push(o.i);
+          if (released) return;
+          released = true;
+          for (const key of requested.keys()) {
+            const layer = layers.get(key);
+            if (!--layer.refs && !layer.ready) {
+              layers.delete(key);
+              freeLayers.push(layer.index);
             }
           }
         },
       };
     },
-    // If the browser loses and restores the graphics context, Three.js allocates the texture again and the layers are reuploaded.
-    confere() {
-      if (!vazia || !tex) return;
-      vazia = false;
-      branca(tex);
-      for (const o of onde.values()) pinta(tex, o);
-      fecha(tex);
-    },
+    confere: restoreAtlas,
     limpa() {
-      tex?.dispose();
-      tex = null;
-      onde.clear();
-      livres.length = 0;
-      n = 1;
+      R.domElement.removeEventListener('webglcontextrestored', onContextRestored);
+      atlas?.dispose();
+      atlas = null;
+      whiteSource = null;
+      layers.clear();
+      freeLayers.length = 0;
+      nextLayer = 1;
     },
   };
 }
@@ -795,6 +797,12 @@ function createMeshMerger(F, familyHooks) {
   // Advance in time slices. Yield 'quadro' to end the current frame and spread out uploads.
   function* mergeFloor(g, f) {
     const res = (f.camadas = cam.pega(f.l.map(({ o }) => o.material.map).filter(Boolean)));
+    if (!res) {
+      for (const o of f.originais) setMergedSourceHidden(o, false);
+      f.originais = [];
+      f.l = [];
+      return;
+    }
     yield* res.pinta();
     yield 'quadro';
     for (const q of f.l) q.camada = q.o.material.map ? res.de(q.o.material.map) : 0;
@@ -1142,6 +1150,9 @@ export function cria(F) {
     familyByColor.set(q[5], FLOOR);
   }
   for (const b of Q.baixos) if (b.laje) familyByColor.set(b.laje, FLOOR);
+  function markCityReceiver(renderer, scene, camera, geometry, object, group) {
+    F.modulos.reflexos?.markCityReceiver?.(scene, camera, geometry, object, group);
+  }
   const patchMaterial = (m, leafMaterials) => {
     const c = m?.name;
     if (
@@ -1178,11 +1189,17 @@ export function cria(F) {
             '#include <emissivemap_fragment>' + MATERIAL_FRAGMENT_BODY,
           );
     };
+    const reflectsCity = f === WINDOW || f === CAR || f === GLASS;
     // Track clipped clones and batch materials for changes to the shader variant.
     chave[f] ||= function () {
       patchedMaterials.add(this);
+      // Clipped and neighborhood materials call the base cache key with their own material.
+      if (reflectsCity && this.onBeforeRender === T.Material.prototype.onBeforeRender)
+        this.onBeforeRender = markCityReceiver;
       return 'mat' + f + 'n' + shaderLevel();
     };
+    if (reflectsCity && m.onBeforeRender === T.Material.prototype.onBeforeRender)
+      m.onBeforeRender = markCityReceiver;
     m.onBeforeCompile = compileFamily[f];
     m.customProgramCacheKey = chave[f];
     m.needsUpdate = true;
@@ -1198,6 +1215,7 @@ export function cria(F) {
       m.onBeforeCompile = compileFamily[f];
       m.customProgramCacheKey = chave[f];
       patchedMaterials.add(m);
+      if (f === WINDOW || f === CAR || f === GLASS) m.onBeforeRender = markCityReceiver;
     },
     larga: (m) => patchedMaterials.delete(m),
   });

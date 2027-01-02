@@ -13,6 +13,9 @@ export function createWindowLighting(state) {
     windowGrid: { value: new T.Vector4(0, 0, 0, 0) },
     windowLevel: { value: new T.Vector4(0, 0, 0, 0) },
     windowSun: { value: new T.Vector3(0, 1, 0) },
+    windowLightMap: { value: null },
+    windowLightMapUV: { value: new T.Vector4() },
+    windowElectric: { value: 0 },
   };
   const roomMaterials = new WeakMap();
   let project, floorHeight;
@@ -104,6 +107,12 @@ export function createWindowLighting(state) {
 
     const fx = state.fx;
     const astro = fx?.nivel && !fx.modulos.ceu?.quebrou && fx.u.ceuAstro?.value;
+    const lightMap = project && state.jogo?.iluminacao;
+    uniforms.windowLightMap.value = lightMap?.textura ?? null;
+    if (lightMap) uniforms.windowLightMapUV.value.copy(lightMap.uv);
+    const night = (astro ? fx.u.uNoite?.value : undefined) ?? Number(!!state.noite);
+    uniforms.windowElectric.value = lightMap ? 0.9 + 0.85 * night : 0;
+
     const hasAstro = astro && astro.lengthSq() > 0;
     const sun = uniforms.windowSun.value;
     if (hasAstro) sun.copy(astro).normalize();

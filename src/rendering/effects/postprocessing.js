@@ -321,6 +321,38 @@ export function cria(F) {
     postLevel = 0,
     mobile = F.movel,
     nm = 6;
+  async function preparePostProcessing() {
+    if (!postLevel) return;
+
+    // The blur targets and the bloom mip targets share their respective shader variants.
+    const passes = [
+      [M.ao, ao],
+      [M.blur, ao2],
+      [M.threshold, mips[0]],
+      [M.downsample, mips[1]],
+      [M.upsample, mips[0]],
+    ];
+    if (postLevel > 1) passes.push([M.sunRays, sunRays], [M.focus, focus]);
+    // Color grading does its own tone mapping. The finishing shader uses the screen variant.
+    passes.push([M.colorGrade, gradedTarget], [M.final, null]);
+
+    const previousMaterial = quad.material,
+      previousTarget = R.getRenderTarget(),
+      previousFace = R.getActiveCubeFace(),
+      previousMip = R.getActiveMipmapLevel();
+    const tasks = [];
+    try {
+      for (const [material, target] of passes) {
+        quad.material = material;
+        R.setRenderTarget(target);
+        tasks.push(R.compileAsync(passScene, passCamera));
+      }
+    } finally {
+      quad.material = previousMaterial;
+      R.setRenderTarget(previousTarget, previousFace, previousMip);
+    }
+    await Promise.all(tasks);
+  }
   const resizeTargets = () => {
     R.getDrawingBufferSize(bufferSize);
     if (bufferSize.x === W && bufferSize.y === H) return;
@@ -464,6 +496,7 @@ export function cria(F) {
   }
   return {
     desenha: renderPostProcessing,
+    prepara: preparePostProcessing,
     alvoCena: sceneTarget,
     nivel(n) {
       const nextLevel = n < 2 ? 0 : q.pos,

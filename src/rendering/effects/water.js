@@ -632,6 +632,13 @@ export function cria(F) {
       if (POOL_TERRAIN_COLORS.includes((o.userData.inteiro || o.material)?.name))
         o.visible = !F.nivel;
   };
+  if (!F.mobileUi) {
+    S.render.domElement.addEventListener('webglcontextlost', () => {
+      // Release the old framebuffer while keeping the rain materials' texture reference.
+      heightTarget.dispose();
+      heightMapDirty = true;
+    });
+  }
   return {
     refez() {
       updateTerrainPools();

@@ -20,6 +20,8 @@ const DAYLIGHT = [
   { direct: 1, fill: 1, environment: 1 },
   { direct: 1.32, fill: 0.92, environment: 0.96 },
 ];
+const ENVIRONMENT_WEATHER_INTERVAL_MS = 500;
+const ENVIRONMENT_RAIN_SETTLED = 0.01;
 
 /* ---------- Palette by solar elevation in degrees ---------- */
 // Zenith, horizon, solar glow, direct light, skylight, ground bounce, fog, and the intensities of direct light, skylight, and glow.
@@ -263,8 +265,8 @@ function patchShaderChunks() {
     b.slice(f);
   C.lights_fragment_end =
     `
-	#if defined( USE_FOG ) && defined( RE_IndirectDiffuse )
-		if ( ceuPisoUV.z > 0. ) {
+	#if defined( USE_FOG ) && defined( WINDOW_LIGHTING ) && defined( RE_IndirectDiffuse )
+		if ( windowInsideRoom && ceuPisoUV.z > 0. ) {
 			vec3 luz = texture2D( ceuPiso, ( vCeuP.xz - ceuPisoUV.xy ) * ceuPisoUV.zw ).rgb;
 			irradiance *= 1. - ceuCantos * luz.b;
 			irradiance += luz.g * ceuEletrica * vec3( 1., .72, .42 );
@@ -414,8 +416,7 @@ void main() { vN = uv; vD = vec3( ( uv.x + projectionMatrix[2][0] ) / projection
   F.grupo.add(perto, perto.target, rimLight, rimLight.target);
 
   // Render the environment map with a sphere that shares the sky shader.
-  const pm = new T.PMREMGenerator(render),
-    environmentScene = new T.Scene(),
+  const environmentScene = new T.Scene(),
     esfera = new T.Mesh(
       new T.SphereGeometry(10, 32, 24),
       new T.ShaderMaterial({
@@ -440,17 +441,26 @@ void main() {
       }),
     );
   environmentScene.add(esfera);
-  let env = null,
+  let pm = null,
+    env = null,
+    environmentUpdatedAt = -Infinity,
     environmentHour = -9,
     environmentRain = 0,
     environmentClouds = -1,
     environmentDaylight = -1,
     environmentCoverage = -1;
   const updateEnvironment = () => {
+    // In r188 fromScene reuses its source cubemap but allocates the blurred PMREM output.
+    pm ??= new T.PMREMGenerator(render);
     const n = pm.fromScene(environmentScene, 0.02, 0.1, 50);
     cena.environment = n.texture;
     env?.dispose();
     env = n;
+  };
+  const clearEnvironment = () => {
+    cena.environment = null;
+    env?.dispose();
+    env = null;
   };
 
   const dir = new T.Vector3(),
@@ -584,7 +594,10 @@ void main() {
     if (piso) {
       u.ceuPisoUV.value.copy(piso.uv);
       u.ceuEletrica.value = 0.9 + 0.85 * night;
-    } else u.ceuPisoUV.value.set(0, 0, 0, 0);
+    } else {
+      u.ceuPisoUV.value.set(0, 0, 0, 0);
+      u.ceuEletrica.value = 0;
+    }
     // The window lighting shader controls how much of this outdoor light reaches a room.
     ceu.color.copy(desaturate(amb, rain, 0.5));
     ceu.groundColor.copy(chao);
@@ -600,20 +613,26 @@ void main() {
     cena.environmentIntensity = ((D ? 0.45 : 0.5) + night * 0.25) * environmentGain;
     // Use average cloud cover in the environment so cloud advection does not rebuild the PMREM.
     u.ceuAmbNuvem.value = cob * (clouds === 2 ? 0.52 : 0.24);
+    // Coalesce weather changes between captures and include the settled rain level even below the normal threshold.
+    const rainSettled =
+      abs(rain - F.chuva) <= ENVIRONMENT_RAIN_SETTLED &&
+      abs(environmentRain - F.chuva) > ENVIRONMENT_RAIN_SETTLED;
+    const weatherChanged =
+      abs(cob - environmentCoverage) > 0.08 || abs(rain - environmentRain) > 0.2 || rainSettled;
     if (
       !env ||
       clouds !== environmentClouds ||
       daylight !== environmentDaylight ||
-      abs(cob - environmentCoverage) > 0.08 ||
       abs(h - environmentHour) > (abs(alt) < 12 ? 0.08 : 0.2) ||
-      abs(rain - environmentRain) > 0.2
+      (weatherChanged && now - environmentUpdatedAt >= ENVIRONMENT_WEATHER_INTERVAL_MS)
     ) {
+      updateEnvironment();
+      environmentUpdatedAt = now;
       environmentHour = h;
       environmentRain = rain;
       environmentClouds = clouds;
       environmentDaylight = daylight;
       environmentCoverage = cob;
-      updateEnvironment();
     }
 
     // Clouds and fog.
@@ -696,6 +715,18 @@ void main() {
       chave: `${!!J}|${D ? D.id + D.k : ''}|${!!S.bairro}`,
     });
   }
+  if (!F.mobileUi) {
+    render.domElement.addEventListener('webglcontextlost', () => {
+      if (!pm) return;
+      // Release the old context's resources before Three.js initializes the replacement state.
+      clearEnvironment();
+      pm.dispose();
+      pm = null;
+      // Keep the capture mesh and uniforms so Three.js can upload them again on demand.
+      esfera.material.dispose();
+      esfera.geometry.dispose();
+    });
+  }
   return {
     passo,
     sombras,
@@ -722,9 +753,7 @@ void main() {
       if (!n) {
         enabled = false;
         cena.fog = null;
-        cena.environment = null;
-        env?.dispose();
-        env = null;
+        clearEnvironment();
         cena.environmentIntensity = 1;
         som.camera.right = 0;
       } // Reset the right edge so luz() restores the original shadow framing.

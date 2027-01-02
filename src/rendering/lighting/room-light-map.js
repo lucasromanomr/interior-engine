@@ -97,13 +97,13 @@ function bakeWallOcclusion(floor, x0, z0, width, height) {
   return baked;
 }
 
-export function iluminaAndar(floor, floorKey, levels, modes) {
-  const { rooms, setLevel, setMode, setOccupied } = createLightingCircuits(
+export function iluminaAndar(floor, floorKey, levels, mode, occupiedRoomId) {
+  const { rooms, litRooms, setLevel, setMode, setOccupied } = createLightingCircuits(
     floor,
     floorKey,
     levels,
     MODULOS,
-    modes,
+    { mode, occupiedRoomId, onLevelChange: updateElectricChannel },
   );
   const x0 = floor.ox - 1,
     z0 = floor.oz - 1;
@@ -120,7 +120,6 @@ export function iluminaAndar(floor, floorKey, levels, modes) {
     for (let i = 0; i < samples.length; i += 2) {
       data[samples[i]] = Math.round(circuit.nivel * samples[i + 1]);
     }
-    texture.needsUpdate = true;
   }
 
   for (const circuit of rooms.values()) {
@@ -153,23 +152,31 @@ export function iluminaAndar(floor, floorKey, levels, modes) {
         samples.push(offset + 1, 255 * electric);
       }
     }
-    updateElectricChannel(circuit);
+    if (circuit.nivel) updateElectricChannel(circuit);
   }
+  texture.needsUpdate = true;
 
   function changeLevel(circuit, level) {
-    if (setLevel(circuit, level)) updateElectricChannel(circuit);
+    if (!setLevel(circuit, level)) return false;
+    texture.needsUpdate = true;
+    return true;
   }
 
-  function changeMode(circuit, mode) {
-    if (setMode(circuit, mode)) updateElectricChannel(circuit);
+  function changeMode(mode) {
+    if (!setMode(mode)) return false;
+    texture.needsUpdate = true;
+    return true;
   }
 
-  function changeOccupancy(circuit, occupied) {
-    if (setOccupied(circuit, occupied)) updateElectricChannel(circuit);
+  function changeOccupancy(roomId) {
+    if (!setOccupied(roomId)) return false;
+    texture.needsUpdate = true;
+    return true;
   }
 
   return {
     salas: rooms,
+    litRooms,
     textura: texture,
     uv,
     muda: changeLevel,
