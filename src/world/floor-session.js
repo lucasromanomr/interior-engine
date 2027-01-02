@@ -145,7 +145,10 @@ export function createFloorSession({
         !loader.reservedMesh(project)
       ) {
         preparedMesh = await getEditor().adiantaPiso(project, quarterTurn(), false);
-        if (isCurrent()) await state.fx?.aqueceFora?.(preparedMesh);
+        if (isCurrent()) {
+          state.windowLighting.enableMeshes(preparedMesh);
+          await state.fx?.aqueceFora?.(preparedMesh);
+        }
         if (!isCurrent() || modoParede() === 'cortadas') {
           dispose(preparedMesh);
           preparedMesh = null;
@@ -186,8 +189,11 @@ export function createFloorSession({
       mesh =
         preparedMesh ||
         loader.takePrewarmedMesh(interior.id, interior.k, interior.aberto) ||
-        ((state.jogo || movingWalls) && loader.reservedMesh(interior.aberto, true)) ||
-        getEditor().desenhaPiso(interior.aberto, quarterTurn(), !!state.jogo, movingWalls);
+        ((state.jogo || movingWalls) && loader.reservedMesh(interior.aberto, true));
+      if (!mesh) {
+        mesh = getEditor().desenhaPiso(interior.aberto, quarterTurn(), !!state.jogo, movingWalls);
+        state.windowLighting.enableMeshes(mesh);
+      }
       // Wall groups move, but their child mesh transforms stay fixed.
       mesh.traverse((object) => {
         if (!object.isMesh || !object.matrixAutoUpdate) return;

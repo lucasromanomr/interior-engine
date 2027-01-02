@@ -14,30 +14,12 @@ export function createWindowLighting(state) {
     windowLevel: { value: new T.Vector4(0, 0, 0, 0) },
     windowSun: { value: new T.Vector3(0, 1, 0) },
   };
-  const injected = new WeakSet();
+  const roomMaterials = new WeakMap();
   let project, floorHeight;
-  let compiling = false;
 
-  // Effect material callbacks call F.injeta without forwarding Three.js's renderer argument.
-  // Both render and compile (also used by compileAsync) create programs synchronously.
-  for (const method of ['render', 'compile']) {
-    const run = render[method];
-    render[method] = function (...args) {
-      const previous = compiling;
-      compiling = true;
-      try {
-        return run.apply(this, args);
-      } finally {
-        compiling = previous;
-      }
-    };
-  }
-
-  function inject(shader, renderer) {
-    if (renderer === undefined ? !compiling : renderer !== render) return;
-    if (!litShaders.has(shader.shaderID) || injected.has(shader)) return;
-    injectWindowLighting(shader, uniforms);
-    injected.add(shader);
+  function inject(material, shader) {
+    if (!roomMaterials.has(material) || !litShaders.has(shader.shaderID)) return;
+    if (!shader.uniforms.windowLayout) injectWindowLighting(shader, uniforms);
   }
 
   lightingByRenderer.set(render, inject);
@@ -46,8 +28,44 @@ export function createWindowLighting(state) {
     const beforeCompile = T.Material.prototype.onBeforeCompile;
     T.Material.prototype.onBeforeCompile = function (shader, renderer) {
       beforeCompile.call(this, shader, renderer);
-      lightingByRenderer.get(renderer)?.(shader, renderer);
+      lightingByRenderer.get(renderer)?.(this, shader);
     };
+  }
+
+  function enable(material) {
+    if (
+      !material?.isMeshStandardMaterial &&
+      !material?.isMeshLambertMaterial &&
+      !material?.isMeshPhongMaterial &&
+      !material?.isMeshToonMaterial
+    )
+      return;
+    const compile = Object.hasOwn(material, 'onBeforeCompile') ? material.onBeforeCompile : null;
+    if (roomMaterials.has(material) && roomMaterials.get(material) === compile) return;
+
+    const key = material.customProgramCacheKey;
+    const defaultKey = key === T.Material.prototype.customProgramCacheKey;
+    // Leave default compile hooks on the prototype so ordinary floor meshes stay mergeable.
+    if (compile) {
+      material.onBeforeCompile = function (shader, renderer) {
+        lightingByRenderer.get(renderer)?.(this, shader);
+        compile.call(this, shader, renderer);
+      };
+    }
+    material.customProgramCacheKey = function () {
+      const base = defaultKey && compile ? compile.toString() : key.call(this);
+      return base + '|window-lighting';
+    };
+    roomMaterials.set(material, compile ? material.onBeforeCompile : null);
+    material.needsUpdate = true;
+  }
+
+  function enableMeshes(root) {
+    root?.traverse((object) => {
+      if (!object.isMesh) return;
+      if (Array.isArray(object.material)) object.material.forEach(enable);
+      else enable(object.material);
+    });
   }
 
   function update() {
@@ -93,5 +111,5 @@ export function createWindowLighting(state) {
     level.w = Number(sun.y > 0 && (hasAstro || !state.noite));
   }
 
-  return { uniforms, inject, update };
+  return { uniforms, enable, enableMeshes, update };
 }

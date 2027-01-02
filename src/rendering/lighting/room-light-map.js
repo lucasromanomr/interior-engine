@@ -97,8 +97,14 @@ function bakeWallOcclusion(floor, x0, z0, width, height) {
   return baked;
 }
 
-export function iluminaAndar(floor, floorKey, levels) {
-  const { rooms, setLevel } = createLightingCircuits(floor, floorKey, levels, MODULOS);
+export function iluminaAndar(floor, floorKey, levels, modes) {
+  const { rooms, setLevel, setMode, setOccupied } = createLightingCircuits(
+    floor,
+    floorKey,
+    levels,
+    MODULOS,
+    modes,
+  );
   const x0 = floor.ox - 1,
     z0 = floor.oz - 1;
   const width = Math.ceil((Math.max(...floor.salas.map((room) => room.r[2])) - x0 + 1) * 5);
@@ -151,9 +157,23 @@ export function iluminaAndar(floor, floorKey, levels) {
   }
 
   function changeLevel(circuit, level) {
-    setLevel(circuit, level);
-    updateElectricChannel(circuit);
+    if (setLevel(circuit, level)) updateElectricChannel(circuit);
   }
 
-  return { salas: rooms, textura: texture, uv, muda: changeLevel };
+  function changeMode(circuit, mode) {
+    if (setMode(circuit, mode)) updateElectricChannel(circuit);
+  }
+
+  function changeOccupancy(circuit, occupied) {
+    if (setOccupied(circuit, occupied)) updateElectricChannel(circuit);
+  }
+
+  return {
+    salas: rooms,
+    textura: texture,
+    uv,
+    muda: changeLevel,
+    setMode: changeMode,
+    setOccupied: changeOccupancy,
+  };
 }

@@ -1,5 +1,6 @@
 import { MODULOS } from '../assets/catalog.js';
 import { registerStandaloneLightSwitch } from '../assets/furniture/lighting.js';
+import { createLightModeSelect, lightModeHelp } from '../ui/game/hud.js';
 import { desenhaPiso, lePiso, adiantaPiso, preparaPiso } from './floor.js';
 
 const byId = (id) => document.getElementById(id);
@@ -105,12 +106,26 @@ const celular = {
       controls.luz();
       celular.estado();
     });
+    const lightModeSelect = createLightModeSelect((mode) => {
+      controls.lightMode(mode);
+      celular.estado();
+    });
+    const lightModeField = element(
+      'div',
+      { className: 'jlightmode-field', hidden: true },
+      element('label', { htmlFor: lightModeSelect.id, textContent: 'Modo da luz' }),
+      lightModeSelect,
+      element('p', { id: 'jlightmode-help', textContent: lightModeHelp }),
+    );
     celular.estado = () => {
-      const { noite, som, luz, sala } = controls.estado();
+      const { noite, som, luz, sala, lightMode = null } = controls.estado();
       night.ariaChecked = String(Boolean(noite));
       sound.ariaChecked = String(Boolean(som));
       light.ariaChecked = String(Boolean(luz));
       light.hidden = !sala;
+      const hideLightMode = lightMode === null;
+      if (lightModeField.hidden !== hideLightMode) lightModeField.hidden = hideLightMode;
+      if (!hideLightMode && lightModeSelect.value !== lightMode) lightModeSelect.value = lightMode;
     };
 
     const help = [
@@ -124,6 +139,7 @@ const celular = {
       night,
       sound,
       light,
+      lightModeField,
       visual,
       visualStatus,
       element(
@@ -147,7 +163,7 @@ const celular = {
     menuButton.setAttribute('aria-controls', menu.id);
 
     function closeMenuOnEscape(event) {
-      if (event.key !== 'Escape' || menu.hidden) return;
+      if (event.key !== 'Escape' || menu.hidden || event.target === lightModeSelect) return;
       event.stopPropagation();
       celular.fecha();
       menuButton.focus({ preventScroll: true });
@@ -336,11 +352,8 @@ async function readFloorFile(name) {
   }
 }
 
-function showProgress(percent, message) {
-  byId('barra').style.width = `${percent}%`;
-  byId('trilho').setAttribute('aria-valuenow', String(percent));
-  if (message) byId('etapa').textContent = message;
-  return delay(30);
+function showStage(message) {
+  byId('etapa').textContent = message;
 }
 
 let loadFailed = false;
@@ -358,7 +371,6 @@ function showError(message) {
 }
 
 async function start() {
-  await showProgress(25, 'Montando as ruas…');
   const [cityBlock, groundFloors] = await Promise.all([
     import('../world/city-block.js'),
     readFloorFile('terreos'),
@@ -373,25 +385,41 @@ async function start() {
   };
   if (loadFailed) return;
   enableMobileVisuals = cityBlock.enableMobileVisuals;
+  showStage('Montando as ruas…');
   await cityBlock.mostra(true, api, true);
-  await showProgress(75, 'Preparando o personagem…');
   if (loadFailed) return;
+  showStage('Preparando o personagem…');
   await cityBlock.joga();
   if (!window.jogo) throw new Error('The mobile game session did not start.');
   if (loadFailed) return;
-  await showProgress(90);
+  showStage('Preparando os gráficos…');
   await window.jogo.aquece?.();
-  await showProgress(100);
+  if (loadFailed) return;
+  try {
+    await restoreVisuals();
+  } catch (error) {
+    console.warn('Could not restore optional mobile visuals.', error);
+  }
+  if (loadFailed) return;
+  showStage('Aguardando a primeira imagem do jogo…');
+  await cityBlock.waitForGameFrames();
   if (loadFailed) return;
   byId('abre').hidden = true;
   byId('quarteirao').inert = false;
   byId('qcena').focus({ preventScroll: true });
   startTutorial();
   adaptResolution();
-  restoreVisuals().catch((error) => console.error('Mobile visuals', error));
 }
 
 byId('denovo').onclick = () => window.location.reload();
+window.addEventListener(
+  'keydown',
+  (event) => {
+    // The shared session listens on window, outside the inert game section.
+    if (byId('quarteirao').inert) event.stopImmediatePropagation();
+  },
+  { capture: true },
+);
 window.addEventListener('keydown', (event) => {
   // The shared keyboard shortcut opens the map directly, bypassing the mobile map button.
   if (
@@ -400,6 +428,7 @@ window.addEventListener('keydown', (event) => {
     !event.ctrlKey &&
     !event.metaKey &&
     !event.altKey &&
+    !event.target.matches?.('select') &&
     (byId('jmenu')?.hidden === false || byId('fxpainel')?.hidden === false)
   )
     celular.fecha();
@@ -413,5 +442,5 @@ window.celular = Object.assign(celular, { MODULOS });
 
 start().catch((error) => {
   console.error(error);
-  showError('O jogo não abriu. Confira a internet e tente de novo.');
+  showError('Não foi possível abrir o jogo. Tente de novo.');
 });

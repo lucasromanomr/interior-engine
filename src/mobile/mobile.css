@@ -390,6 +390,30 @@ svg {
   justify-content: space-between;
   font-weight: 500;
 }
+#jmenu .jlightmode-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding-bottom: 8px;
+}
+#jlightmode {
+  max-width: 100%;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--panel-alt);
+  color: var(--text);
+  font: inherit;
+}
+#jlightmode-help {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
 #jmenu i,
 #fxpainel .fxc i {
   width: 46px;
@@ -756,7 +780,7 @@ a {
   color: var(--muted);
 }
 #trilho {
-  width: 200px;
+  width: min(200px, 100%);
   height: 6px;
   border-radius: 3px;
   background: var(--panel-alt);
@@ -764,10 +788,20 @@ a {
 }
 #barra {
   height: 100%;
-  width: 6%;
+  width: 40%;
   border-radius: 3px;
   background: var(--action);
-  transition: width 0.3s;
+  transform: translateX(75%);
+  will-change: transform;
+  animation: loading-slide 1.2s ease-in-out infinite alternate;
+}
+@keyframes loading-slide {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(150%);
+  }
 }
 #fonte {
   position: absolute;

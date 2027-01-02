@@ -691,6 +691,63 @@ select {
 #quarteirao[hidden] {
   display: none;
 }
+#qloading {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 32px;
+  background: var(--painel);
+  text-align: center;
+}
+#qloading[hidden] {
+  display: none;
+}
+.qloading-content {
+  display: grid;
+  justify-items: center;
+  gap: 16px;
+}
+.qloading-content h2 {
+  margin: 0;
+  font-size: 34px;
+  line-height: 1.05;
+}
+#qstage {
+  margin: 0;
+  color: var(--suave);
+}
+.qloading-track {
+  width: min(200px, 100%);
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--painel2);
+}
+.qloading-track::before {
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: inherit;
+  background: #ffc94d;
+  content: '';
+  transform: translateX(75%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .qloading-track::before {
+    will-change: transform;
+    animation: loading-slide 1.2s ease-in-out infinite alternate;
+  }
+}
+@keyframes loading-slide {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(150%);
+  }
+}
 #qtopo {
   display: flex;
   flex-wrap: wrap;
@@ -919,6 +976,7 @@ body.jogando #qmenos {
   pointer-events: none;
 }
 #jtela button,
+#jtela #jlightmode,
 #jpainel,
 #jajuda {
   pointer-events: auto;
@@ -952,20 +1010,24 @@ body.jogando #qmenos {
   }
 }
 @media (max-width: 540px) {
-  #jtela #jajuda {
-    top: 106px;
-    max-height: calc(100% - 118px);
-    overflow: auto;
-  }
   #jtopo button {
     padding: 0 8px;
   }
 }
-#jtopo {
+.jtoolbar {
   position: absolute;
-  left: 12px;
   top: 12px;
+  right: 12px;
+  left: 12px;
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  max-height: calc(100% - 24px);
+}
+#jtopo {
+  display: flex;
+  flex-shrink: 0;
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
@@ -976,6 +1038,10 @@ body.jogando #qmenos {
 }
 #jtopo button:hover {
   background: #245561;
+}
+#jtopo #jlightmode {
+  min-height: 38px;
+  background: var(--painel);
 }
 #jlugar {
   background: var(--painel);
@@ -1140,11 +1206,9 @@ body.jogando #qmenos {
   text-align: center;
 }
 #jajuda {
-  position: absolute;
-  left: 12px;
-  top: 62px;
   width: 316px;
-  max-width: calc(100% - 24px);
+  max-width: 100%;
+  overflow: auto;
   background: var(--painel);
   border-radius: 14px;
   padding: 14px 16px;

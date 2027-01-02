@@ -13,6 +13,7 @@ import {
   fachadaNaFrente,
 } from '../assets/catalog.js';
 import { iluminaAndar } from '../rendering/lighting/room-light-map.js';
+import { isCeilingLight } from '../editor/floor-mesh.js';
 import { Personagem } from './character.js';
 import { ACOES, EFEITOS, ITENS, acaoDe, som, mudo, nota, chiado } from './interactions.js';
 
@@ -87,11 +88,14 @@ export async function inicia(ctx) {
     mapa: null,
     vivo: true,
     circuitos: new Map(),
+    lightModes: new Map(),
   };
   J.iso = S.cam;
   J.mov = new T.Vector3();
   J.mapa = J.rua;
   J.p = await Personagem.cria();
+  S.fx?.modulos.materiais?.prepareCharacter(J.p);
+  S.windowLighting.enableMeshes(J.p.g);
   J.p.altura = (x, z) => (J.tarefa?.ocupa ? null : J.mapa === J.rua ? streetHeight(x, z) : J.y);
   J.p.pisou = (f) => {
     const casa = !!J.sala;
@@ -655,10 +659,10 @@ async function travelTo(x, y) {
     if (S.dentro) {
       clearLayer();
       J.andar = null;
-      J.sala = null;
       J.infos = [];
       c.sai(false);
       S.render.localClippingEnabled = true;
+      updateLocationLabel();
     }
     for (const id of [...J.cortados]) restoreBuilding(id);
     J.preso = true;
@@ -956,6 +960,7 @@ function streetHeight(x, z) {
 
 /* ---------- Active floor: objects, doors, and effects ---------- */
 function clearLayer() {
+  setCurrentRoom(null);
   J.iluminacao?.textura.dispose();
   J.iluminacao = null;
   resetLightingControls();
@@ -981,7 +986,6 @@ const collisionCache = new WeakMap();
 function mountFloor() {
   const D = S.dentro;
   clearLayer();
-  J.sala = null;
   const B = D.B,
     y = D.k ? D.h + 0.02 : 0.28,
     g = floorMesh(),
@@ -1003,8 +1007,10 @@ function mountFloor() {
     paintFloorGrid(J.mapa, A, B, D.k);
     collisionCache.set(g, { andar: A, mapa: J.mapa });
   } else J.mapa = J.rua;
-  J.iluminacao = iluminaAndar(A, floorKey(), J.circuitos);
+  J.iluminacao = iluminaAndar(A, floorKey(), J.circuitos, J.lightModes);
+  if (!J.preso) setCurrentRoom(roomAtPlayer());
   installDoors();
+  S.windowLighting.enableMeshes(J.camada);
   clipBuildings();
   updateDoors();
   S.fx?.aqueceFora?.(J.camada);
@@ -1195,6 +1201,7 @@ function attachEffect(i, nome) {
   x.k = Symbol(nome);
   J.efeitos.set(x.k, x);
   e.passo?.(0.01, 0.01);
+  S.windowLighting.enableMeshes(g);
   return x;
 }
 const activeEffect = (i) => [...J.efeitos.values()].find((e) => e.i === i && e.ligado);
@@ -1456,7 +1463,8 @@ function toggleObject(i) {
   return true;
 }
 function useObject(i, px, pz) {
-  if (i.acao === 'interruptor') return toggleCeilingLight(i.o.sala);
+  if (i.acao === 'interruptor' || (i.acao === 'luz' && isCeilingLight(i.o)))
+    return toggleCeilingLight(i.o.sala);
   if (i.acao === 'quadroLuz') return openLightingPanel(i.o.sala);
   if (i.acao === 'elevador') return openElevatorPanel(i);
   if (i.acao === 'escada') return openStairsPanel(i);
@@ -1862,6 +1870,7 @@ function elevatorDoor(i) {
     v = new T.Mesh(new T.PlaneGeometry(1, 2.08), new T.MeshBasicMaterial({ color: '#f3dfb4' }));
   v.position.set(0, 1.05, i.P / 2 + 0.002);
   g.add(v);
+  S.windowLighting.enableMeshes(g);
   const e = {
     g,
     i,
@@ -1973,8 +1982,9 @@ function openStairsPanel(i) {
 /* ---------- Picking and input dispatch ---------- */
 const pointer = new T.Vector2(),
   aimRay = new T.Raycaster(),
-  hit = new T.Vector3();
-function pickAt(x, y) {
+  hit = new T.Vector3(),
+  fixtureRay = new T.Ray();
+function pickAt(x, y, includeCeiling = false) {
   const r = S.canvas.getBoundingClientRect();
   pointer.set(((x - r.left) / r.width) * 2 - 1, 1 - ((y - r.top) / r.height) * 2);
   aimRay.setFromCamera(pointer, S.cam);
@@ -2026,8 +2036,45 @@ function pickAt(x, y) {
       a = q;
     }
   }
+  if (includeCeiling) {
+    const fixture = pickCeilingFixture(Math.min(m, w?.d ?? Infinity));
+    if (fixture) return { i: fixture, x: fixture.X, z: fixture.Z };
+  }
   a ||= l.find((q) => q.i.acao !== 'escada');
   return a && a.i.acao !== 'nada' ? { i: a.i, x: a.p.x, z: a.p.z } : null;
+}
+
+function pickCeilingFixture(maxDistance) {
+  const mesh = floorMesh();
+  const ceiling = mesh?.userData.teto;
+  if (!mesh?.visible || !ceiling?.visible || !J.iluminacao) return null;
+
+  // Ground-floor meshes and collision boxes use different vertical origins.
+  const offsetY = mesh.position.y - J.andar.y;
+  fixtureRay.copy(aimRay.ray);
+  fixtureRay.origin.y -= offsetY;
+  const candidates = [];
+  for (const circuit of J.iluminacao.salas.values())
+    for (const fixture of circuit.teto)
+      if (
+        fixture.o &&
+        isCeilingLight(fixture.o) &&
+        fixture.caixas.some((box) => fixtureRay.intersectsBox(box))
+      )
+        candidates.push(fixture);
+  if (!candidates.length) return null;
+
+  for (const intersection of aimRay.intersectObject(ceiling, true)) {
+    if (intersection.distance >= maxDistance) break;
+    let object = intersection.object;
+    while (object !== ceiling && object.visible) object = object.parent;
+    if (object !== ceiling) continue;
+    hit.copy(intersection.point);
+    hit.y -= offsetY;
+    const fixture = candidates.find((item) => item.caixas.some((box) => box.containsPoint(hit)));
+    if (fixture) return fixture;
+  }
+  return null;
 }
 const pickWall = () =>
   S.dentro?.aberto && J.andar && modoParede() !== 'cortadas'
@@ -2214,7 +2261,7 @@ function setupInput() {
         if (J.preso || J.viajando) return;
         chiado(0.03, 1500, 0.05);
         J.mobile.tocou('toque');
-        const target = pickAt(x, y);
+        const target = pickAt(x, y, true);
         if (target) return interact(target.i, target.x, target.z);
         const point = pickGround(x, y);
         const tower = pickTower(point);
@@ -2254,7 +2301,7 @@ function setupInput() {
     isHelpOpen: () => !$('jajuda').hidden,
     end: endSession,
     selectPoint(x, y) {
-      const target = pickAt(x, y);
+      const target = pickAt(x, y, true);
       if (target) return interact(target.i, target.x, target.z);
       selectGround(pickGround(x, y));
     },
@@ -2286,18 +2333,28 @@ const isNight = () => {
     else $('jsom').textContent = som.ligado ? 'Som ligado' : 'Som desligado';
   };
 function roomCircuit(id = J.sala?.id) {
-  return J.iluminacao?.salas.get(id);
+  return S.dentro ? J.iluminacao?.salas.get(id) : undefined;
 }
 function setLightLevel(c, nivel) {
   J.iluminacao.muda(c, nivel);
   updateLighting();
+  updateLocationLabel();
   nota(1400, 0, 0.04, 0.08, 'square');
+}
+function lightMode(mode) {
+  const circuit = roomCircuit();
+  if (!circuit) return null;
+  if (mode !== undefined && mode !== circuit.mode) {
+    J.iluminacao.setMode(circuit, mode);
+    updateLighting();
+    updateLocationLabel();
+  }
+  return circuit.mode;
 }
 function toggleCeilingLight(id) {
   const c = roomCircuit(id);
   if (!c) return;
   setLightLevel(c, c.nivel ? 0 : 1);
-  J.mobile?.estado?.();
   diz(c.sala.nome + (c.nivel ? ' · Luz acesa' : ' · Luz apagada'));
 }
 function openLightingPanel(id) {
@@ -2340,9 +2397,12 @@ function updateLocationLabel() {
       const apartment = room?.ap ? `Apto ${D.k}${String(room.ap).padStart(2, '0')}, ` : '';
       J.mobile.lugar(D.B.nome, c.nomeAndar(D.k), room && apartment + room.nome);
     }
-    const state = room ? String(!!roomCircuit()?.nivel) : '';
-    if (state !== J.mobileRoomState) {
-      J.mobileRoomState = state;
+    const circuit = roomCircuit();
+    const level = !!circuit?.nivel;
+    const mode = circuit?.mode ?? null;
+    if (level !== J.mobileRoomLight || mode !== J.mobileRoomLightMode) {
+      J.mobileRoomLight = level;
+      J.mobileRoomLightMode = mode;
       J.mobile.estado?.();
     }
     return;
@@ -2361,6 +2421,7 @@ function showHud(visible) {
       noite: isNight,
       som: calar,
       luz: () => toggleCeilingLight(),
+      lightMode,
       gira: () => rotateView(1),
       mapa: () => toggleMap(),
       estado: () => ({
@@ -2368,6 +2429,7 @@ function showHud(visible) {
         som: som.ligado,
         sala: !!(J.sala && S.dentro),
         luz: !!roomCircuit()?.nivel,
+        lightMode: lightMode(),
       }),
       fechaPainel() {
         const panelOpen = !$('jpainel').hidden;
@@ -2385,6 +2447,7 @@ function showHud(visible) {
     toggleCamera: toggleCamera,
     toggleNight: isNight,
     toggleLight: () => toggleCeilingLight(),
+    lightMode,
     openLighting: () => openLightingPanel(),
     toggleAudio: calar,
   });
@@ -3084,11 +3147,23 @@ function stepOnStairs(dx, dz) {
     }
 }
 // Track the current room and open or close the ground floor on entry or exit.
+function roomAtPlayer() {
+  if (!S.dentro?.aberto || !J.andar || J.sumido) return null;
+  return J.andar.salas.find((s) => naCaixa(J.pos.x, J.pos.z, s.r, 0.06)) || null;
+}
+function setCurrentRoom(room) {
+  if (J.sala === room) return false;
+  const previous = J.iluminacao?.salas.get(J.sala?.id);
+  if (previous) J.iluminacao.setOccupied(previous, false);
+  J.sala = room;
+  const next = roomCircuit();
+  if (next) J.iluminacao.setOccupied(next, true);
+  return true;
+}
 function currentLocation() {
   const D = S.dentro,
     P = J.pos;
-  J.sala =
-    D?.aberto && J.andar ? J.andar.salas.find((s) => naCaixa(P.x, P.z, s.r, 0.06)) || null : null;
+  if (setCurrentRoom(roomAtPlayer())) updateLocationLabel();
   if (J.mapa !== J.rua || J.preso) return;
   if (!D) {
     for (const id of J.terreos.keys()) {
@@ -3114,10 +3189,10 @@ function currentLocation() {
 function leaveGroundFloor() {
   clearLayer();
   J.andar = null;
-  J.sala = null;
   J.infos = [];
   c.sai(false);
   S.render.localClippingEnabled = true;
   J.luzEm = null;
   clipBuildings();
+  updateLocationLabel();
 }

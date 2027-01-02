@@ -105,9 +105,8 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
       uEu: v3(0, -99, 0),
       uNivel: { value: 2 },
     },
-    injeta(shader, renderer) {
+    injeta(shader) {
       for (const k in F.u) shader.uniforms[k] = F.u[k];
-      S.windowLighting.inject(shader, renderer);
     },
     emite(nome, d = {}) {
       for (const [k, m] of Object.entries(F.modulos)) callEffect(k, m, 'evento', nome, d);
@@ -128,7 +127,7 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
   const beforeCompile = T.Material.prototype.onBeforeCompile;
   const attachEffects = () => {
     T.Material.prototype.onBeforeCompile = function (shader, renderer) {
-      if (renderer === S.render) F.injeta(shader, renderer);
+      if (renderer === S.render) F.injeta(shader);
       beforeCompile.call(this, shader, renderer);
     };
     F.grupo.name = 'efeitos';
@@ -173,6 +172,7 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
           R.render(S.cena, S.cam);
           F.grupo.visible = v;
         });
+      return false;
     };
   }
   const selectedEffects = url.get('so')?.split(','); // ?so=ceu,pos loads only the named effects for debugging.
@@ -518,7 +518,9 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
   }
   // Wait for driver compilation, then read uniforms and attributes in small batches.
   async function preparePrograms(l) {
-    for (; l.some((p) => p.program && !p.isReady());) await new Promise((f) => setTimeout(f, 10));
+    while (!gl.isContextLost() && l.some((p) => p.program && !p.isReady()))
+      await new Promise((f) => setTimeout(f, 10));
+    if (gl.isContextLost()) return;
     let t = performance.now();
     for (const p of l)
       if (p.program && !compiledPrograms.has(p)) {
@@ -664,6 +666,7 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
       { pele } = await import('./materials.js');
     await waitForIdle();
     pele(F, p.mats.pele);
+    S.windowLighting.enableMeshes(p.g);
     await preparePrograms(collectScenePrograms(collectMeshes(p.g)));
     extra.push(p);
     // Clipping variants: zero planes for hidden effects, two for streets and walls, one for towers, and both clipped variants for merged meshes.
@@ -734,17 +737,19 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
   F.desenha = () => {
     if (!ready || (renderHold && (!standalone || F.nivel))) {
       S.sujo = true;
-      return;
+      return false;
     }
     const measuring = metrics.beginRender();
     try {
       if (!useDirectRender()) {
+        if (R.domElement.width < 2 || R.domElement.height < 2) return false;
         callEffect('pos', F.modulos.pos, 'desenha');
-        if (!F.modulos.pos.quebrou) return;
+        if (!F.modulos.pos.quebrou) return true;
         S.render.setRenderTarget(null);
         S.render.toneMapping = T.NeutralToneMapping;
       }
       S.render.render(S.cena, S.cam);
+      return true;
     } finally {
       metrics.endRender(measuring);
     }

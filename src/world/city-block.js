@@ -290,11 +290,19 @@ function mountScene() {
     return l;
   }); // Keep the lights allocated so starting the game does not recompile every shader.
   if (!mobile)
-    import('../rendering/effects/registry.js')
+    S.desktopEffects = import('../rendering/effects/registry.js')
       .then((m) =>
         m.inicia({ S, Q, materiais: materials, anoitece, sombra: invalidateShadows, PISO }),
       )
-      .catch((x) => console.error('efeitos', x));
+      .catch((error) => {
+        console.error('efeitos', error);
+        const fx = S.fx;
+        fx?.grupo.removeFromParent();
+        if (window.fx === fx) delete window.fx;
+        S.fx = null;
+        S.render.setRenderTarget(null);
+        S.sujo = true;
+      });
 }
 const disposeGroup = (g) => {
   g.removeFromParent();
@@ -523,48 +531,119 @@ function updateSunlight() {
   invalidateShadows();
 }
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-function renderFrame(agora) {
-  if (!$('quarteirao').hidden && (!api.celular || S.jogo)) {
-    S.fx?.medeInicio?.();
-    if (S.jogo && S.jogo.quadro(agora) !== false) S.sujo = true;
-    S.fx?.passo?.(agora);
-    const alvo = Math.PI / 4 + (S.quarto * Math.PI) / 2,
-      d = alvo - S.az;
-    if (d) {
-      S.az =
-        Math.abs(d) < 0.004 || reducedMotion.matches
-          ? alvo
-          : S.az + d * (S.jogo && S.bairro ? 0.07 : 0.18);
-      S.sujo = true;
+const gameFrameWaits = new Set();
+
+// Only regular frames from this session count. Resolve on the next animation tick
+// so the browser has a paint opportunity after the second submission.
+export async function waitForGameFrames({ signal } = {}) {
+  signal?.throwIfAborted();
+  if (!S?.jogo || $('quarteirao').hidden)
+    throw new DOMException('The game session is not visible.', 'AbortError');
+  const { jogo, canvas, render } = S;
+  const context = render.getContext();
+  const contextError = () => new Error('The game WebGL context was lost.');
+  if (context.isContextLost()) throw contextError();
+
+  return new Promise((resolve, reject) => {
+    const waiter = { jogo, remaining: 2, finish };
+    const abort = () => finish(signal.reason);
+    const onContextLost = () => finish(contextError());
+    const timeout = setTimeout(
+      () => finish(new Error('Timed out waiting for game frames.')),
+      15000,
+    );
+    function finish(error) {
+      gameFrameWaits.delete(waiter);
+      clearTimeout(timeout);
+      signal?.removeEventListener('abort', abort);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      if (arguments.length) reject(error);
+      else resolve();
     }
-    const c = S.canvas;
-    const nativeDpr = devicePixelRatio || 1;
-    const r = S.fx?.mobileUi
-      ? S.fx.pixelRatio(nativeDpr)
-      : Math.min(api.celular?.resolucao ?? 2, nativeDpr) * (S.fx?.escala || 1);
-    if (S.sujo || (api.celular && S.render.getPixelRatio() !== r)) {
-      S.sujo = false;
-      if (
-        S.render.getPixelRatio() !== r ||
-        c.width !== Math.floor(c.clientWidth * r) ||
-        c.height !== Math.floor(c.clientHeight * r)
-      ) {
-        S.render.setPixelRatio(r);
-        S.render.setSize(c.clientWidth, c.clientHeight, false);
-      }
-      updateCamera();
-      updateNeighborhoodDetail();
-      S.bairro?.enquadra(S);
-      S.windowLighting.update();
-      if (S.corteNovo) {
-        S.corteNovo = false;
-        if (S.jogo) S.fx?.aquece?.();
-      }
-      S.fx?.desenha ? S.fx.desenha() : S.render.render(S.cena, S.cam);
-      S.fx?.medeFim?.();
+    signal?.addEventListener('abort', abort, { once: true });
+    canvas.addEventListener('webglcontextlost', onContextLost, { once: true });
+    gameFrameWaits.add(waiter);
+  });
+}
+
+function renderFrame(agora) {
+  const hidden = $('quarteirao').hidden;
+  for (const waiter of gameFrameWaits) {
+    if (hidden || waiter.jogo !== S.jogo) {
+      waiter.finish(new DOMException('The game session ended.', 'AbortError'));
+    } else if (S.render.getContext().isContextLost()) {
+      waiter.finish(new Error('The game WebGL context was lost.'));
+    } else if (!document.hidden) {
+      if (waiter.remaining === 0) waiter.finish();
+      else S.sujo = true;
     }
   }
+  try {
+    if (!hidden && !desktopGameStart?.signal.aborted && (!api.celular || S.jogo)) drawFrame(agora);
+  } catch (error) {
+    if (!gameFrameWaits.size && !desktopGameStart) throw error;
+    desktopGameStart?.abort(error);
+    for (const waiter of gameFrameWaits) waiter.finish(error);
+  }
   requestAnimationFrame(renderFrame);
+}
+
+function drawFrame(agora) {
+  S.fx?.medeInicio?.();
+  if (S.jogo && S.jogo.quadro(agora) !== false) S.sujo = true;
+  S.fx?.passo?.(agora);
+  const alvo = Math.PI / 4 + (S.quarto * Math.PI) / 2,
+    d = alvo - S.az;
+  if (d) {
+    S.az =
+      Math.abs(d) < 0.004 || reducedMotion.matches
+        ? alvo
+        : S.az + d * (S.jogo && S.bairro ? 0.07 : 0.18);
+    S.sujo = true;
+  }
+  const c = S.canvas;
+  const nativeDpr = devicePixelRatio || 1;
+  const r = S.fx?.mobileUi
+    ? S.fx.pixelRatio(nativeDpr)
+    : Math.min(api.celular?.resolucao ?? 2, nativeDpr) * (S.fx?.escala || 1);
+  if (S.sujo || (api.celular && S.render.getPixelRatio() !== r)) {
+    S.sujo = false;
+    if (
+      S.render.getPixelRatio() !== r ||
+      c.width !== Math.floor(c.clientWidth * r) ||
+      c.height !== Math.floor(c.clientHeight * r)
+    ) {
+      S.render.setPixelRatio(r);
+      S.render.setSize(c.clientWidth, c.clientHeight, false);
+    }
+    updateCamera();
+    updateNeighborhoodDetail();
+    S.bairro?.enquadra(S);
+    S.windowLighting.update();
+    if (S.corteNovo) {
+      S.corteNovo = false;
+      if (S.jogo) S.fx?.aquece?.();
+    }
+    const observing = gameFrameWaits.size > 0 && !document.hidden;
+    const info = S.render.info.render;
+    const before = observing ? info.frame : 0;
+    const drawn = S.fx?.desenha ? S.fx.desenha() : S.render.render(S.cena, S.cam);
+    // The material merge hook can skip drawing and does not forward the return
+    // value from the effects renderer. Use the renderer's own submission counters too.
+    if (
+      observing &&
+      drawn !== false &&
+      info.frame !== before &&
+      info.calls > 0 &&
+      c.width >= 2 &&
+      c.height >= 2 &&
+      S.render.getRenderTarget() === null &&
+      !S.render.getContext().isContextLost()
+    ) {
+      for (const waiter of gameFrameWaits) if (waiter.jogo === S.jogo) waiter.remaining--;
+    }
+    S.fx?.medeFim?.();
+  }
 }
 function updateLabels() {
   if (api.celular) return;
@@ -1016,7 +1095,8 @@ function bindControls() {
   $('qjoga').onclick = startGame;
   updateSunlight();
   addEventListener('keydown', (e) => {
-    if (S.jogo || $('quarteirao').hidden || e.target.matches('input')) return;
+    const block = $('quarteirao');
+    if (S.jogo || block.hidden || block.inert || e.target.matches?.('input')) return;
     const k = e.key.toLowerCase();
     if (k === 'q') gira(-1);
     else if (k === 'e') gira(1);
@@ -1078,24 +1158,92 @@ async function prewarmGame() {
   if (!F?.nivel) return;
   const fora = S.fixos.slice(1),
     torres = [...S.predios.values()].filter((g) => !g.userData.cortado);
-  fora.forEach((g) => corta(g, foregroundAboveFloor));
-  torres.forEach((g) => corta(g, roofPlane));
-  const p = F.aqueceFora(S.cena);
-  fora.forEach(restoreGroup);
-  torres.forEach(restoreGroup);
+  let p;
+  try {
+    fora.forEach((g) => corta(g, foregroundAboveFloor));
+    torres.forEach((g) => corta(g, roofPlane));
+    p = F.aqueceFora(S.cena);
+  } finally {
+    fora.forEach(restoreGroup);
+    torres.forEach(restoreGroup);
+  }
   S.corteNovo = false;
   await Promise.all([p, F.aquece()]);
 }
+
+function allowLoadingPaint(signal) {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => finish());
+    });
+    const timeout = setTimeout(
+      () => finish(new Error('Timed out waiting to paint loading.')),
+      15000,
+    );
+    const abort = () => finish(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    function finish(error) {
+      cancelAnimationFrame(frame);
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', abort);
+      if (arguments.length) reject(error);
+      else resolve();
+    }
+  });
+}
+
+let startingGame = false;
+let desktopGameStart;
+
 async function startGame() {
-  const b = $('qjoga');
+  if (startingGame || !S || S.mudando || $('quarteirao').hidden) return;
   if (S.jogo) return S.jogo.fim();
-  if (b) b.disabled = true;
-  if (S.dentro) leaveBuilding(false);
-  selectBuilding(null);
-  $('qaviso').textContent = 'Preparando o jogo…';
-  await new Promise((f) => setTimeout(f, 30));
+  const b = $('qjoga');
+  const block = $('quarteirao');
+  const loading = $('qloading');
+  const stage = $('qstage');
+  const notice = $('qaviso');
+  const desktop = !api.celular;
+  const controller = desktop ? new AbortController() : null;
+  const signal = controller?.signal;
+  let sceneChildren;
+  let started = false;
+  const handleLoadingKey = (event) => {
+    if (block.hidden || (event.key !== 'Escape' && event.key !== 'Tab')) return;
+    event.preventDefault();
+    if (event.key === 'Escape') controller.abort();
+  };
+  const onContextLost = () => controller.abort(new Error('The game WebGL context was lost.'));
+  startingGame = true;
   try {
+    if (b) b.disabled = true;
+    if (desktop) {
+      desktopGameStart = controller;
+      notice.textContent = '';
+      stage.textContent = 'Preparando o jogo…';
+      loading.hidden = false;
+      block.inert = true;
+      block.ariaBusy = 'true';
+      loading.tabIndex = -1;
+      loading.focus({ preventScroll: true });
+      window.addEventListener('keydown', handleLoadingKey);
+      S.canvas.addEventListener('webglcontextlost', onContextLost, { once: true });
+      if (S.render.getContext().isContextLost()) onContextLost();
+      await allowLoadingPaint(signal);
+    }
+    if (S.dentro) leaveBuilding(false);
+    selectBuilding(null);
+    if (!desktop) {
+      notice.textContent = 'Preparando o jogo…';
+      await new Promise((f) => setTimeout(f, 30));
+    }
     const m = await import('../game/session.js');
+    if (desktop) {
+      await S.desktopEffects;
+      signal.throwIfAborted();
+      sceneChildren = new Set(S.cena.children);
+    }
     await m.inicia({
       S,
       Q,
@@ -1133,16 +1281,47 @@ async function startGame() {
       api,
       andaresDe: (id) => S.e.mudou[id]?.andares || findBuilding(id).andares,
     });
+    if (desktop) {
+      signal.throwIfAborted();
+      stage.textContent = 'Preparando os gráficos…';
+      await allowLoadingPaint(signal);
+    }
     await prewarmGame();
+    if (desktop) {
+      await waitForGameFrames({ signal });
+      signal.throwIfAborted();
+    }
+    started = true;
+    notice.textContent = '';
   } catch (x) {
-    console.error(x);
-    $('qaviso').textContent = 'Não consegui começar o jogo. Tente de novo.';
-    if (api.celular) throw x;
-    return;
+    if (desktop) {
+      if (S.jogo) S.jogo.fim();
+      else if (sceneChildren) {
+        // A failed session can attach its character and props before it has an exit hook.
+        for (const child of S.cena.children.slice())
+          if (!sceneChildren.has(child)) disposeGroup(child);
+        S.sujo = true;
+      }
+    }
+    if (!desktop || x?.name !== 'AbortError') {
+      console.error(x);
+      notice.textContent = 'Não consegui começar o jogo. Tente de novo.';
+    }
+    if (!desktop) throw x;
   } finally {
+    startingGame = false;
     if (b) b.disabled = false;
+    if (desktop) {
+      desktopGameStart = null;
+      window.removeEventListener('keydown', handleLoadingKey);
+      S.canvas.removeEventListener('webglcontextlost', onContextLost);
+      if (loading) loading.hidden = true;
+      block.inert = false;
+      block.removeAttribute('aria-busy');
+      S.sujo = true;
+      if (!block.hidden) (started ? S.canvas : b)?.focus({ preventScroll: true });
+    }
   }
-  $('qaviso').textContent = '';
 }
 export { startGame as joga };
 export async function glb() {
@@ -1179,6 +1358,10 @@ export function mostra(v = true, editor, bairro) {
   s.hidden = !v;
   document.body.classList.toggle('noquarteirao', v);
   if (!v) {
+    if (desktopGameStart) {
+      desktopGameStart.abort();
+      $('qloading').hidden = true;
+    }
     $('abrequarteirao')?.focus({ preventScroll: true });
     return;
   }

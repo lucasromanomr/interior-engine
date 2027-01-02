@@ -38,7 +38,13 @@ export function bindGameInput(game, scene, actions) {
 
   const windowHandlers = {
     keydown(event) {
-      if (event.ctrlKey || event.metaKey || event.altKey || event.target.matches?.('input,select'))
+      if (
+        canvas.closest('[inert]') ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        event.target.matches?.('input,select')
+      )
         return;
       const movement = MOVEMENT_KEYS[event.code];
       if (movement) {

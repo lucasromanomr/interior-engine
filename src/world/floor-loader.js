@@ -198,6 +198,7 @@ export function createFloorLoader({
       const mesh = await api.adiantaPiso(entry.project, quarterTurn(), true, isCurrent);
       if (!mesh) return;
       if (!isCurrent()) return dispose(mesh);
+      state.windowLighting.enableMeshes(mesh);
       if (api.celular) {
         uploadFloor ||= createFloorUploader(state.render);
         try {

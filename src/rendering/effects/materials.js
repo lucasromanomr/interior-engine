@@ -367,7 +367,7 @@ export function pele(F, m) {
       );
   };
   m.customProgramCacheKey = () => 'pele' + (F.nivel ? 1 : 0);
-  m.needsUpdate = true;
+  F.S.windowLighting.enable(m);
   return m;
 }
 
@@ -715,6 +715,7 @@ function createMeshMerger(F, familyHooks) {
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor=vColor.a;')
         .replace('#include <metalnessmap_fragment>', 'float metalnessFactor=vMetal;');
     };
+    S.windowLighting.enable(m);
     return m;
   };
   const UNSUPPORTED_MAPS =
@@ -1208,6 +1209,7 @@ export function cria(F) {
   return {
     reserva: funde.reserva,
     reservado: funde.reservado,
+    prepareCharacter: (character) => pele(F, character.mats.pele),
     refez() {
       const leafMaterials = new Set();
       for (const g of S.fixos)

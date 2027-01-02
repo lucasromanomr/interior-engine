@@ -908,9 +908,31 @@ function carBody(P, paint, length, width, rear, front, axles) {
   P.quad(paint, lower(tail, 1), lower(tail, -1), shoulder(tail, -1), shoulder(tail, 1));
   P.quad(paint, shoulder(tail, 1), shoulder(tail, -1), deck(tail, -1), deck(tail, 1));
 
+  const start = stations[1][0],
+    end = stations[4][0],
+    rearArch = arch.map(([u, z]) => [axles[0] + u, sill + z]),
+    frontArch = arch.map(([u, z]) => [axles[1] + u, sill + z]),
+    rockerStart = rearArch.at(-1)[0],
+    rockerEnd = frontArch[0][0],
+    rocker = sill + 0.07,
+    panel = [
+      [start, 0.72],
+      [start, sill],
+      ...rearArch,
+      [rockerStart, rocker],
+      [rockerEnd, rocker],
+      ...frontArch,
+      [end, sill],
+      [end, 0.72],
+    ];
+  // The two arches and the rocker cutout share one flat side panel.
+  const faces = T.ShapeUtils.triangulateShape(
+    panel.map(([u, z]) => new T.Vector2(u, z)),
+    [],
+  );
+
   for (const side of [-1, 1]) {
     const quad = (color, ...points) => P.quad(color, ...(side > 0 ? points : points.reverse()));
-    const archEdge = (u, [dx, dz], w) => [u + dx, side * w, sill + dz];
     const outer = (u, z) => [u, side * width, z];
     quad(
       paint,
@@ -927,43 +949,23 @@ function carBody(P, paint, length, width, rear, front, axles) {
       lower(nose, side),
     );
 
-    let previous = stations[1][0];
-    for (const axle of axles) {
-      const start = axle + arch[0][0];
-      const rocker = previous === stations[1][0] ? sill : sill + 0.07;
-      quad(
-        paint,
-        outer(previous, rocker),
-        outer(previous, 0.72),
-        outer(start, 0.72),
-        outer(start, rocker),
-      );
-      if (rocker > sill)
-        quad(
-          CAR_DARK,
-          outer(previous, sill),
-          outer(previous, rocker),
-          outer(start, rocker),
-          outer(start, sill),
-        );
-      for (let i = 1; i < arch.length; i++) {
-        const a = arch[i - 1],
-          b = arch[i],
-          left = archEdge(axle, a, width),
-          right = archEdge(axle, b, width);
-        quad(paint, left, outer(left[0], 0.72), outer(right[0], 0.72), right);
-        quad(
-          CAR_DARK,
-          left,
-          right,
-          archEdge(axle, b, width - 0.22),
-          archEdge(axle, a, width - 0.22),
-        );
-      }
-      previous = axle + arch.at(-1)[0];
+    const panelPoint = (i) => {
+      const [u, z] = panel[i];
+      return outer(u, z);
+    };
+    for (const [a, b, c] of faces) {
+      P.tri(paint, panelPoint(a), panelPoint(side > 0 ? c : b), panelPoint(side > 0 ? b : c));
     }
-    const end = stations[4][0];
-    quad(paint, outer(previous, sill), outer(previous, 0.72), outer(end, 0.72), outer(end, sill));
+    quad(
+      CAR_DARK,
+      outer(rockerStart, sill),
+      outer(rockerStart, rocker),
+      outer(rockerEnd, rocker),
+      outer(rockerEnd, sill),
+    );
+    // An inset panel darkens both openings behind the wheels.
+    const liner = (u, z) => [u, side * (width - 0.22), z];
+    quad(CAR_DARK, liner(start, sill), liner(start, 0.72), liner(end, 0.72), liner(end, sill));
   }
 }
 
@@ -1030,16 +1032,20 @@ function carWheel(P, axle, width, side) {
     CAR_WHEEL_RING.map(([u, z]) => [axle + radius * u, w * side, 0.32 + radius * z]);
   const tread = ring(0.32, width - 0.19),
     tire = ring(0.31, width - 0.02),
-    rim = ring(0.177, width - 0.009),
-    tireCenter = [axle, side * (width - 0.02), 0.32],
-    hub = [axle, side * (width - 0.009), 0.32];
+    rim = ring(0.177, width - 0.009);
   const tri = (color, ...points) => P.tri(color, ...(side > 0 ? points : points.reverse()));
-  const quad = (color, ...points) => P.quad(color, ...(side > 0 ? points : points.reverse()));
-  for (let i = 0; i < tire.length; i++) {
-    const j = (i + 1) % tire.length;
-    quad(CAR_DARK, tire[i], tire[j], tread[j], tread[i]);
-    tri(CAR_DARK, tireCenter, tire[j], tire[i]);
-    tri(CAR_RIM, hub, rim[j], rim[i]);
+
+  for (let i = 1; i < tire.length - 1; i++) {
+    tri(CAR_DARK, tire[0], tire[i + 1], tire[i]);
+    tri(CAR_RIM, rim[0], rim[i + 1], rim[i]);
+  }
+  // The wheel well backs the upper half. Keep the exposed tread and its ground contact.
+  for (const i of [4, 6]) {
+    const middle = i + 1,
+      end = (i + 2) % tire.length;
+    tri(CAR_DARK, tire[i], tire[middle], tread[i]);
+    tri(CAR_DARK, tire[middle], tread[end], tread[i]);
+    tri(CAR_DARK, tire[middle], tire[end], tread[end]);
   }
   // Four recessed-looking pockets pick out the spokes in the silver rim.
   const pocket = (i, radius) => {

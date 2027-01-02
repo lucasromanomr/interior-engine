@@ -6,14 +6,43 @@ export function createElement(tag, properties = {}, ...children) {
   return element;
 }
 
+export const lightModeHelp =
+  'Manual: você controla a luz. Automática: acende ao entrar e restaura o ajuste manual ao sair. Sempre acesa: continua acesa mesmo ao sair.';
+
+export function createLightModeSelect(onChange) {
+  const select = createElement(
+    'select',
+    {
+      id: 'jlightmode',
+      onchange(event) {
+        onChange(event.currentTarget.value);
+      },
+    },
+    createElement('option', { value: 'manual', textContent: 'Manual' }),
+    createElement('option', { value: 'auto', textContent: 'Automática' }),
+    createElement('option', { value: 'always', textContent: 'Sempre acesa' }),
+  );
+  select.setAttribute('aria-describedby', 'jlightmode-help');
+  return select;
+}
+
+let readLightMode;
+
 export function setHudVisible(visible, labelPreference, controls) {
   document.body.classList.toggle('jogando', visible);
   getElement('qjoga').textContent = visible ? 'Sair do jogo' : 'Jogar';
   getElement('qrotulos').ariaPressed = labelPreference;
   if (!visible) {
+    readLightMode = undefined;
     getElement('jtela').remove();
     return;
   }
+
+  readLightMode = () => controls.lightMode?.() ?? null;
+  const lightMode = createLightModeSelect((mode) => controls.lightMode(mode));
+  lightMode.ariaLabel = 'Modo da luz do cômodo';
+  lightMode.title = lightModeHelp;
+  lightMode.hidden = true;
 
   const button = (id, textContent, action) =>
     createElement('button', {
@@ -52,6 +81,7 @@ export function setHudVisible(visible, labelPreference, controls) {
       textContent:
         'As placas mostram a entrada de cada prédio. Dentro, use o elevador ou a escada para mudar de andar.',
     }),
+    createElement('p', { id: 'jlightmode-help', textContent: lightModeHelp }),
   );
   const toolbar = createElement(
     'div',
@@ -60,6 +90,7 @@ export function setHudVisible(visible, labelPreference, controls) {
     button('jcamera', 'Câmera', controls.toggleCamera),
     button('jnoite', 'Noite', controls.toggleNight),
     button('jluz', 'Luz', controls.toggleLight),
+    lightMode,
     button('jquadro', 'Quadro', controls.openLighting),
     button('jsom', controls.soundEnabled ? 'Som ligado' : 'Som desligado', controls.toggleAudio),
     button('jcomo', 'Ajuda', () => {
@@ -71,8 +102,7 @@ export function setHudVisible(visible, labelPreference, controls) {
       'div',
       { id: 'jtela' },
       createElement('div', { id: 'jnomes' }),
-      toolbar,
-      help,
+      createElement('div', { className: 'jtoolbar' }, toolbar, help),
       createElement('div', { id: 'jdica', hidden: true }),
       createElement('div', { id: 'jvisor', hidden: true, role: 'status' }),
       createElement('div', { id: 'jfala', hidden: true, role: 'status' }),
@@ -103,6 +133,10 @@ export function showLocation(building, floorName, room, lightLevel) {
     const pressed = String(!!lightLevel);
     if (lightButton.ariaPressed !== pressed) lightButton.ariaPressed = pressed;
   }
+  const lightMode = getElement('jlightmode');
+  const mode = readLightMode();
+  if (lightMode.hidden !== (mode === null)) lightMode.hidden = mode === null;
+  if (mode !== null && lightMode.value !== mode) lightMode.value = mode;
 
   let label = 'Rua';
   if (building) {
