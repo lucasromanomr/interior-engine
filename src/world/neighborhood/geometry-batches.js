@@ -1,5 +1,6 @@
 import * as T from 'three';
-import { Peca, VIDROS, VERDES } from '../city-block.js';
+import { isQuad, Peca, VIDROS, VERDES } from '../block-geometry.js';
+import { clipGroup } from '../visibility.js';
 import { CURB, GRASS, ROOF_TILE_COLORS, SLAB_COLORS } from './scenery.js';
 
 const FINISHES = {
@@ -40,7 +41,9 @@ const getFinish = (cor, torre) => {
 const LIT_COLOR_ALPHA = { [VIDROS[0]]: 0.25, [VIDROS[3]]: 0.5, '#d9dcdc': 0.75 },
   nightLight = { value: 0 },
   baseMaterials = new Map(),
-  batchMaterials = new Map();
+  batchMaterials = new Map(),
+  liteMaterials = new Map();
+let liteMode = false;
 const material = (cor) => {
   if (!baseMaterials.has(cor)) {
     const P = new Peca();
@@ -94,6 +97,40 @@ function getBatchMaterial(f) {
   m.userData.era = base()?.onBeforeCompile;
   batchMaterials.set(f, m);
   return m;
+}
+
+function getSceneMaterial(finish) {
+  // Keep translucent glass and the vertex-alpha night lighting on their existing shaders.
+  if (!liteMode || finish === 'vidro' || finish === 'janela' || finish === 'metal')
+    return getBatchMaterial(finish);
+  if (!liteMaterials.has(finish)) {
+    const material = new T.MeshLambertMaterial({
+      vertexColors: true,
+      side: finish === 'folha' ? T.DoubleSide : T.FrontSide,
+    });
+    material.name = `bairro_lite_${finish}`;
+    material.onBeforeCompile = disableShaderBatching;
+    liteMaterials.set(finish, material);
+  }
+  return liteMaterials.get(finish);
+}
+
+function updateSceneMaterial(mesh, finish) {
+  const material = getSceneMaterial(finish);
+  const clipped = mesh.userData.inteiro && mesh.material;
+  if ((mesh.userData.inteiro || mesh.material) === material) return;
+  delete mesh.userData.inteiro;
+  mesh.material = material;
+  if (clipped?.clippingPlanes)
+    clipGroup(mesh, clipped.clipIntersection ? clipped.clippingPlanes : clipped.clippingPlanes[0]);
+}
+
+export function setNeighborhoodLiteMaterials(neighborhood, active) {
+  liteMode = active;
+  if (!neighborhood) return;
+  for (const batch of neighborhood.batches.values()) updateSceneMaterial(batch.o, batch.finish);
+  for (const mesh of neighborhood.grupo.aberta.children)
+    updateSceneMaterial(mesh, mesh.userData.lote.finish);
 }
 
 /* ---------- Batch memory and draw ranges ---------- */
@@ -165,13 +202,14 @@ function createBatchMesh(nome, m) {
 }
 class GeometryBatch {
   constructor(nome, f) {
+    this.finish = f;
     this.v = new FreeRanges();
     this.i = new FreeRanges();
     this.a = {};
     this.partes = 0;
     this.vista = createDrawRanges(64);
     this.luz = createDrawRanges(64);
-    this.o = createBatchMesh(nome, getBatchMaterial(f));
+    this.o = createBatchMesh(nome, getSceneMaterial(f));
     this.atrs = VERTEX_ATTRIBUTES.filter(
       ([k]) => k !== 'aQ' || !['natural', 'folha', 'vidro'].includes(f),
     );
@@ -244,14 +282,12 @@ const appendDrawRange = (f, p) => {
 };
 const u16 = (v) => Math.round(Math.min(1, Math.max(0, v)) * 65535),
   vertexColor = new T.Color();
-const sameVertex = (p, a, b) =>
-  p[a * 3] === p[b * 3] && p[a * 3 + 1] === p[b * 3 + 1] && p[a * 3 + 2] === p[b * 3 + 2];
 // Count vertices, storing two adjacent triangles as four vertices when they form a quad.
 function countVertices(l) {
   let nv = 0,
     n = l.length / 3;
   for (let i = 0; i < n;)
-    if (i + 5 < n && sameVertex(l, i, i + 3) && sameVertex(l, i + 2, i + 4)) {
+    if (isQuad(l, i, n)) {
       nv += 4;
       i += 6;
     } else {
@@ -281,7 +317,7 @@ function writeGeometry(p, v, x, l, cor, m, caixa) {
     mx = m ? m.x : 0,
     mz = m ? -m.y : 0;
   for (let i = 0; i < n;) {
-    const quad = i + 5 < n && sameVertex(l, i, i + 3) && sameVertex(l, i + 2, i + 4),
+    const quad = isQuad(l, i, n),
       k = quad ? 4 : 3,
       o = i * 3,
       ax = l[o],

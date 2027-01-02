@@ -67,6 +67,7 @@ export class Vista {
     this.inv = new T.Matrix4();
     this.olho = new T.Vector3();
     this.pl = new Float64Array(24);
+    this.planeEnd = this.pl.length;
     this.hor = new Float32Array(COL);
     this.C = new Float32Array(COL + 1);
     this.N = new Float32Array(COL + 1);
@@ -89,17 +90,19 @@ export class Vista {
     this.cap = n;
   }
   // Update the camera. mundo defines the coordinate axes and alto is the viewport height in pixels.
-  poe(cam, mundo, alto) {
+  poe(cam, mundo, alto, sidePlanesOnly = false) {
     const e = this.pv
         .multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)
         .multiply(mundo.matrixWorld).elements,
       p = this.pl;
     this.campo = !!cam.isPerspectiveCamera;
-    this.escala = (cam.projectionMatrix.elements[5] * alto) / 2;
+    // CubeCamera uses a negative field of view, which flips the sign of the vertical scale.
+    this.escala = (Math.abs(cam.projectionMatrix.elements[5]) * alto) / 2;
+    this.planeEnd = sidePlanesOnly ? 16 : p.length;
     this.olho
       .setFromMatrixPosition(cam.matrixWorld)
       .applyMatrix4(this.inv.copy(mundo.matrixWorld).invert());
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < this.planeEnd / 4; i++) {
       const s = i & 1 ? 1 : -1,
         c = i >> 1,
         a = e[3] + s * e[c],
@@ -147,7 +150,7 @@ export class Vista {
   }
   caixa(b, margin = 0) {
     const p = this.pl;
-    for (let i = 0; i < 24; i += 4) {
+    for (let i = 0; i < this.planeEnd; i += 4) {
       const x = p[i],
         y = p[i + 1],
         z = p[i + 2];
@@ -164,14 +167,14 @@ export class Vista {
   }
   esfera(x, y, z, r) {
     const p = this.pl;
-    for (let i = 0; i < 24; i += 4)
+    for (let i = 0; i < this.planeEnd; i += 4)
       if (p[i] * x + p[i + 1] * y + p[i + 2] * z + p[i + 3] < -r) return false;
     return true;
   }
   // A swept sphere is outside the frustum when both endpoints are outside the same plane.
   rastro(x, y, z, X, Y, Z, r) {
     const p = this.pl;
-    for (let i = 0; i < 24; i += 4) {
+    for (let i = 0; i < this.planeEnd; i += 4) {
       const d = p[i + 3] + r;
       if (
         p[i] * x + p[i + 1] * y + p[i + 2] * z + d < 0 &&
@@ -537,6 +540,11 @@ export function cria(F) {
   S.cena.add(fim); // Three.js updates LOD objects while building the render list. This one follows the world group.
 
   const previousBeforeRender = S.cena.onBeforeRender;
+  const previousAfterRender = S.cena.onAfterRender;
+  S.cena.onAfterRender = function (r, c, cam) {
+    if (cam !== S.cam && c.overrideMaterial) S.bairro?.restoreViewRanges();
+    previousAfterRender.call(this, r, c, cam);
+  };
   S.cena.onBeforeRender = function (r, c, cam, ...renderTargetArgs) {
     const activeCamera = cam === S.cam && !needsRebuild;
     if (activeCamera) {
@@ -556,8 +564,11 @@ export function cria(F) {
         : visivel.ativo
           ? 0
           : 1e3;
-    } else S.bairro?.tudoLigado();
+    }
     previousBeforeRender.call(this, r, c, cam, ...renderTargetArgs);
+    // Rain's top-down height pass needs every surface within its coverage.
+    if (cam !== S.cam && c.overrideMaterial && renderTargetArgs[0])
+      S.bairro?.updateCaptureRanges(cam, mundo, renderTargetArgs[0].height, false, 0);
     if (activeCamera && renderTargetArgs.length && F.nivel) maskOccludedLayers();
     else restoreLayers(); // A call without a render target only compiles shaders.
   };
@@ -571,6 +582,9 @@ export function cria(F) {
     },
     nivel() {
       needsRebuild = true;
+      // passo() stops with effects off, so these occluders would miss building and floor changes.
+      if (!F.nivel && occluderOwner)
+        occluderOwner.tapumes = occluderOwner.tapumes.filter((t) => !tapumes.includes(t));
       S.bairro?.veste();
     },
     passo() {

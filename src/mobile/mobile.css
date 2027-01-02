@@ -190,7 +190,9 @@ svg {
 }
 #jnomes button {
   position: absolute;
-  translate: -50% -100%;
+  top: 0;
+  left: 0;
+  transform: translate(-50%, -100%);
   min-height: 36px;
   padding: 0 14px;
   border-radius: 18px;
@@ -199,6 +201,10 @@ svg {
   font-weight: 600;
   font-size: 14px;
   white-space: nowrap;
+}
+/* Keep the sign anchored while pressed: this overrides the generic #jtela button:active scale. */
+#jnomes button:active {
+  transform: translate(-50%, -100%) scale(0.95);
 }
 #jnomes button::after {
   content: '';

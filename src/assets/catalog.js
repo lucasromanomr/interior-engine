@@ -186,8 +186,8 @@ export const GRUPOS = [...AMBIENTES, 'Atlas'],
     'Decoração',
     'Portas e janela',
   ];
-export async function carregarAtlas(aviso) {
-  const d = await carregar(aviso),
+export async function carregarAtlas() {
+  const d = await carregar(),
     lista = Object.keys(d.acabamentos);
   for (const c of d.catalogo) {
     const mats = {},
@@ -212,7 +212,7 @@ export async function carregarAtlas(aviso) {
       superficies: c.superficies,
       superficie: c.superficies.length > 0,
       caixas: () => c.caixas,
-      criar: (g, _, m) => g.add(...criarAtlas(c, m).children),
+      criar: (g, d, m) => criarAtlas(g, c, d, m),
     };
   }
   CENA_ATLAS = d.cena.map((o) => ({ ...o, modulo: 'atlas-' + o.modulo }));

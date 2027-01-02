@@ -1,5 +1,5 @@
 // Keep the scope at the site root, including deployments below a Pages prefix.
-const cacheName = 'interiores-v8';
+const cacheName = 'interiores-0cebacb40f7e';
 const shell = [
   './',
   'celular.html',
@@ -8,7 +8,6 @@ const shell = [
   'data/mobile-floors/terreos.json',
   'data/neighborhood/neighborhood.json',
   'data/atlas/atlas.json',
-  'data/atlas/meshes.json',
   'models/catalog.json',
   'optimized-models/index.json',
   // Runtime modules, including lazy imports and worker entry points.
@@ -37,6 +36,7 @@ const shell = [
   'src/assets/loading/atlas-geometry.js',
   'src/assets/loading/glb-decoder.js',
   'src/assets/loading/lod-worker-client.js',
+  'src/assets/loading/model-resource.js',
   'src/assets/model-loader.js',
   'src/assets/styles.js',
   'src/editor/editor.js',
@@ -100,6 +100,7 @@ const shell = [
   'src/rendering/effects/visibility.js',
   'src/rendering/effects/water.js',
   'src/rendering/effects/wildlife.js',
+  'src/rendering/feature-flags.js',
   'src/rendering/lighting/room-light-map.js',
   'src/rendering/lighting/shadows.js',
   'src/rendering/lighting/sky.js',
@@ -126,6 +127,7 @@ const shell = [
   'src/world/floor-loader.js',
   'src/world/floor-panel.js',
   'src/world/floor-session.js',
+  'src/world/lite-city.js',
   'src/world/neighborhood.js',
   'src/world/neighborhood/coordinates.js',
   'src/world/neighborhood/geometry-batches.js',
@@ -142,13 +144,29 @@ const shell = [
   'vendor/three.module.min.js',
 ];
 const isFont = (url) => /^fonts\.(googleapis|gstatic)\.com$/.test(url.hostname);
+const shellUrls = new Set(shell.map((path) => new URL(path, self.registration.scope).href));
+const versions = new Map();
+
+async function checkVersion() {
+  try {
+    const response = await fetch(self.location.href, { cache: 'no-store' });
+    if (response.ok && (await response.text()).includes(`const cacheName = '${cacheName}';`)) {
+      return 'current';
+    }
+    return 'unknown';
+  } catch {
+    return 'offline';
+  }
+}
 
 self.addEventListener('install', (event) => {
   // Do not replace an installed version with a partially downloaded module graph.
   event.waitUntil(
     caches
       .open(cacheName)
-      .then((cache) => cache.addAll(shell))
+      .then((cache) =>
+        cache.addAll([...shellUrls].map((url) => new Request(url, { cache: 'reload' }))),
+      )
       .then(() => self.skipWaiting()),
   );
 });
@@ -211,26 +229,71 @@ self.addEventListener('fetch', (event) => {
     key = url.pathname === mobileEntry.pathname ? mobileEntry.href : self.registration.scope;
   }
   const cached = () => caches.match(key, { cacheName, ignoreVary: true });
-  const network = async () => {
-    const response = await fetch(request);
-    event.waitUntil(save(key, response.clone()));
+  const network = async (revalidate = false) => {
+    const response = await fetch(request, revalidate ? { cache: 'no-cache' } : undefined);
+    // Only installation writes the shell, so a newer deploy never mixes into this version's cache.
+    if (!shellUrls.has(key.url || key)) event.waitUntil(save(key, response.clone()));
     return response;
   };
-  if (isFont(url) || /\/(?:optimized-)?models\/.+\.(glb|png|jpg)$/.test(url.pathname)) {
+  const networkFirst = (revalidate) =>
+    network(revalidate).catch(async (error) => {
+      const response = await cached();
+      if (response) return response;
+      throw error;
+    });
+
+  if (request.mode === 'navigate') {
+    const version = checkVersion();
+    if (event.resultingClientId) {
+      const previous = [...versions.keys()];
+      versions.set(event.resultingClientId, version);
+      if (previous.length) {
+        event.waitUntil(
+          self.clients.matchAll({ includeUncontrolled: true }).then((clients) => {
+            const live = new Set(clients.map((client) => client.id));
+            for (const id of previous) if (!live.has(id)) versions.delete(id);
+          }),
+        );
+      }
+    }
+    // Use the page response from the network while checking which cache can serve its dependencies.
     event.respondWith(
-      cached().then((response) => {
-        if (!response) return network();
-        if (!isFont(url)) event.waitUntil(network().catch(() => {}));
+      Promise.all([networkFirst(true), version]).then(
+        // A failed check serves cached modules, which need the page from the same version.
+        async ([page, status]) => (status === 'offline' && (await cached())) || page,
+      ),
+    );
+    return;
+  }
+
+  const version = versions.get(event.clientId);
+  const font = isFont(url);
+  if (font || /\/(?:optimized-)?models\/.+\.(glb|png|jpg)$/.test(url.pathname)) {
+    event.respondWith(
+      cached().then(async (response) => {
+        // The HTTP cache can still hold the previous bytes right after a deploy.
+        if (!response) return network(!font);
+        if (!font) {
+          const status = await version;
+          if (status !== 'current' && status !== 'offline') {
+            event.waitUntil(network(true).catch(() => {}));
+          }
+        }
         return response;
       }),
     );
-  } else {
+  } else if (shellUrls.has(url.href)) {
     event.respondWith(
-      network().catch(async (error) => {
-        const response = await cached();
-        if (response) return response;
-        throw error;
-      }),
+      (async () => {
+        const status = await version;
+        if (status === 'current' || status === 'offline') {
+          return (await cached()) || network(true);
+        }
+        return networkFirst(true);
+      })(),
     );
+  } else {
+    // Keep on-demand data, such as Atlas meshes, in step with the revalidated shell.
+    event.respondWith(networkFirst(url.pathname.endsWith('.json')));
   }
 });

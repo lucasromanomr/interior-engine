@@ -1,3 +1,4 @@
+import { SHADOWS } from '../feature-flags.js';
 import { OCCLUSION } from './ambient-occlusion.js';
 import { FINAL } from './image-finish.js';
 
@@ -145,8 +146,8 @@ const smoothStep = (a, b, v) => {
   return v * v * (3 - 2 * v);
 };
 
-export function cria(F) {
-  const { T, S, q } = F,
+export function cria(F, q = F.q) {
+  const { T, S } = F,
     R = S.render,
     gl = R.getContext(),
     u = F.u;
@@ -398,8 +399,9 @@ export function cria(F) {
         daylight = !S.dentro && sol.y > 0 ? 1 - n : 0,
         c = M.colorGrade.uniforms,
         occlusion = M.ao.uniforms,
-        contact = 0.42 * daylight * dryness * q.contact,
-        useOcclusion = A.ao > 0 && (q.gtao > 0 || contact > 0.01),
+        ambient = q.gtao,
+        contact = SHADOWS ? 0.42 * daylight * dryness * q.contact : 0,
+        useOcclusion = A.ao > 0 && (ambient > 0 || contact > 0.01),
         bloom = A.bloom * q.enhancement,
         rayStrength = daylight > 0 && postLevel > 1 ? A.raios * q.sunRays : 0;
 
@@ -407,8 +409,8 @@ export function cria(F) {
       if (useOcclusion) {
         occlusion.uSolV.value.copy(viewSunDirection);
         occlusion.uContato.value = contact;
-        occlusion.uAmbient.value = q.gtao > 0 ? 1 : 0;
-        occlusion.uGtao.value = q.gtao === 2 ? 1 : 0;
+        occlusion.uAmbient.value = ambient > 0 ? 1 : 0;
+        occlusion.uGtao.value = ambient === 2 ? 1 : 0;
         renderPass(M.ao, ao);
         const d = M.blur.uniforms;
         d.tAo.value = ao.texture;
@@ -498,6 +500,7 @@ export function cria(F) {
     desenha: renderPostProcessing,
     prepara: preparePostProcessing,
     alvoCena: sceneTarget,
+    msaaAvailable: supportedSamples > 0,
     nivel(n) {
       const nextLevel = n < 2 ? 0 : q.pos,
         samples = sceneSamples();

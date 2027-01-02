@@ -1,6 +1,8 @@
 // Particles include lit dust, leaves, fireflies, smoke, steam, and dust spawned by other modules.
 // Instanced quads are sized in meters for both orthographic and perspective cameras.
 // The vertex shader animates ambient particles. Short-lived particles use a fixed CPU pool with no per-frame allocations.
+import { PARTICLES } from '../feature-flags.js';
+
 const MAX = 420,
   COLS = 4,
   ROWS = 3; // Atlas with eight smoke frames, a soft dot, and a droplet.
@@ -92,7 +94,7 @@ function atlas(T) {
 
 export function cria(F) {
   const { T, S, Q, PISO, u } = F;
-  if (F.calmo) return {};
+  if (!PARTICLES || F.calmo) return {};
   const particleGroup = new T.Group(),
     outdoorGroup = new T.Group();
   particleGroup.name = 'particulas';

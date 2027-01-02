@@ -81,6 +81,8 @@ export async function inicia(ctx) {
     teclas: new Set(),
     rua: new NavigationGrid(base[0], -base[3], base[2], -base[1]),
     entradasV: 0,
+    signButtons: [],
+    visibleSigns: [],
     casa: { terreos: new Map(), entradas: new Map() },
     ru: [],
     memoria: new Map(),
@@ -1225,7 +1227,9 @@ function attachEffect(i, nome) {
   S.windowLighting.enableMeshes(g);
   return x;
 }
-const activeEffect = (i) => [...J.efeitos.values()].find((e) => e.i === i && e.ligado);
+function activeEffect(i) {
+  for (const e of J.efeitos.values()) if (e.i === i && e.ligado) return e;
+}
 
 /* ---------- Player tasks ---------- */
 function interruptTask() {
@@ -2006,7 +2010,9 @@ const pointer = new T.Vector2(),
   hit = new T.Vector3(),
   fixtureRay = new T.Ray();
 function pickAt(x, y, includeCeiling = false) {
-  const r = S.canvas.getBoundingClientRect();
+  return pickInBounds(x, y, S.canvas.getBoundingClientRect(), includeCeiling);
+}
+function pickInBounds(x, y, r, includeCeiling) {
   pointer.set(((x - r.left) / r.width) * 2 - 1, 1 - ((y - r.top) / r.height) * 2);
   aimRay.setFromCamera(pointer, S.cam);
   const o = aimRay.ray.origin;
@@ -2227,55 +2233,61 @@ function highlight(i) {
   J.real = { i, g, inicio: J.t };
 }
 function updatePointer() {
-  if (!J.mouse || J.preso) {
-    highlight(null);
-    $('jdica').hidden = true;
-    S.canvas.style.cursor = '';
-    return;
-  }
-  const a = pickAt(...J.mouse),
-    i = a?.i || null;
-  highlight(i);
-  S.canvas.style.cursor = i ? 'pointer' : '';
   const d = $('jdica');
-  d.hidden = !i;
-  if (i) {
-    const [n, v] = objectLabel(i),
-      r = S.canvas.getBoundingClientRect();
-    d.replaceChildren(el('b', { textContent: v }), ' ' + n);
-    d.style.left = Math.min(r.width - 90, Math.max(90, J.mouse[0] - r.left)) + 'px';
-    d.style.top = Math.max(30, J.mouse[1] - r.top - 26) + 'px';
+  let i = null;
+  let bounds;
+  if (J.mouse && !J.preso) {
+    bounds = J.pointerBounds ??= S.canvas.getBoundingClientRect();
+    i = pickInBounds(J.mouse[0], J.mouse[1], bounds, false)?.i || null;
   }
+  highlight(i);
+  const hidden = !i;
+  if (d.hidden !== hidden) {
+    d.hidden = hidden;
+    S.canvas.style.cursor = i ? 'pointer' : '';
+  }
+  if (!i) return;
+
+  const [name, action] = objectLabel(i);
+  if (name !== J.pointerName || action !== J.pointerAction) {
+    d.replaceChildren(el('b', { textContent: action }), ' ' + name);
+    J.pointerName = name;
+    J.pointerAction = action;
+  }
+  const x = Math.min(bounds.width - 90, Math.max(90, J.mouse[0] - bounds.left));
+  const y = Math.max(30, J.mouse[1] - bounds.top - 26);
+  if (x !== J.pointerX) d.style.left = (J.pointerX = x) + 'px';
+  if (y !== J.pointerY) d.style.top = (J.pointerY = y) + 'px';
 }
 const interact = (i, x, z) => (i.rua ? useStreetObject(i) : useObject(i, x, z));
 // Find the nearest object for the Space shortcut.
 function closestTarget() {
-  const l = [
-    ...(S.dentro?.aberto
-      ? J.infos.filter((i) => J.vistos.has(i.o.id) && !['nada', 'olha'].includes(i.acao))
-      : []),
-    ...(S.dentro?.k ? [] : [...J.ru, ...J.bolas]),
-  ];
-  let m = 1.3,
-    a = null;
-  for (const i of l) {
-    const b = i.caixas[0],
-      dx = Math.max(b.min.x - J.pos.x, 0, J.pos.x - b.max.x),
-      dz = Math.max(b.min.z - J.pos.z, 0, J.pos.z - b.max.z),
-      cx = (b.min.x + b.max.x) / 2 - J.pos.x,
-      cz = (b.min.z + b.max.z) / 2 - J.pos.z,
-      d =
-        Math.hypot(dx, dz) +
-        0.35 * (1 - (cx * Math.sin(J.rumo) + cz * Math.cos(J.rumo)) / (Math.hypot(cx, cz) || 1));
-    if (d < m && !(i.o && wallAt(J.pos.x, J.pos.z, b))) {
-      m = d;
-      a = i;
+  const { x, z } = J.pos;
+  const sin = Math.sin(J.rumo);
+  const cos = Math.cos(J.rumo);
+  let bestDistance = 1.3;
+  let best = null;
+  for (let group = S.dentro?.aberto ? 0 : 1; group < (S.dentro?.k ? 1 : 3); group++) {
+    const objects = group === 0 ? J.infos : group === 1 ? J.ru : J.bolas;
+    for (const i of objects) {
+      if (group === 0 && (!J.vistos.has(i.o.id) || i.acao === 'nada' || i.acao === 'olha'))
+        continue;
+      const b = i.caixas[0];
+      const dx = Math.max(b.min.x - x, 0, x - b.max.x);
+      const dz = Math.max(b.min.z - z, 0, z - b.max.z);
+      const cx = (b.min.x + b.max.x) / 2 - x;
+      const cz = (b.min.z + b.max.z) / 2 - z;
+      const d = Math.hypot(dx, dz) + 0.35 * (1 - (cx * sin + cz * cos) / (Math.hypot(cx, cz) || 1));
+      if (d < bestDistance && !(i.o && wallAt(x, z, b))) {
+        bestDistance = d;
+        best = i;
+      }
     }
   }
-  return a;
+  return best;
 }
 function setupInput() {
-  return bindGameInput(J, S, {
+  const unbind = bindGameInput(J, S, {
     mobile: J.mobile && {
       dismiss: () => J.mobile.fecha(),
       tap(x, y) {
@@ -2327,6 +2339,22 @@ function setupInput() {
       selectGround(pickGround(x, y));
     },
   });
+  if (J.mobile) return unbind;
+
+  const game = J;
+  const invalidatePointerBounds = () => {
+    game.pointerBounds = null;
+  };
+  const observer = new ResizeObserver(invalidatePointerBounds);
+  observer.observe(S.canvas);
+  window.addEventListener('resize', invalidatePointerBounds);
+  window.addEventListener('scroll', invalidatePointerBounds, true);
+  return () => {
+    unbind();
+    observer.disconnect();
+    window.removeEventListener('resize', invalidatePointerBounds);
+    window.removeEventListener('scroll', invalidatePointerBounds, true);
+  };
 }
 function selectGround(point) {
   if (!point) return;
@@ -2506,42 +2534,60 @@ function mobileAction() {
   const [nome, texto] = objectLabel(target);
   return { texto, nome, faz: () => interact(target) };
 }
-function updateSigns() {
+const signProjection = new T.Vector3();
+const compareSigns = (a, b) => a.distance - b.distance || a.order - b.order;
+function updateSigns(w, h) {
   const cx = $('jnomes');
   if (S.dentro) {
     if (!cx.hidden) cx.hidden = true;
     return;
   }
   if (cx.hidden) cx.hidden = false;
-  const w = S.canvas.clientWidth,
-    h = S.canvas.clientHeight;
+  const buttons = J.signButtons;
   if (cx.v !== J.entradasV) {
     cx.v = J.entradasV;
-    cx.replaceChildren(
-      ...[...J.entradas.values()].map((e) => {
-        const b = el('button', { type: 'button', textContent: e.nome });
-        b.e = e;
-        b.onclick = () => {
-          b.blur();
-          if (J.mobile) {
-            if (J.mobile.fecha()) return;
-            return enterTower(e.id);
-          }
-          const r = routeTo(e.x, e.z);
-          if (r) runTask((t) => walkRoute(t, r));
-          else diz('Não achei caminho até lá.');
-        };
-        return b;
-      }),
-    );
+    buttons.length = 0;
+    for (const e of J.entradas.values()) {
+      const b = el('button', { type: 'button', textContent: e.nome });
+      b.e = e;
+      b.onclick = () => {
+        b.blur();
+        if (J.mobile) {
+          if (J.mobile.fecha()) return;
+          return enterTower(e.id);
+        }
+        const r = routeTo(e.x, e.z);
+        if (r) runTask((t) => walkRoute(t, r));
+        else diz('Não achei caminho até lá.');
+      };
+      buttons.push({ button: b, order: buttons.length });
+    }
+    cx.replaceChildren(...buttons.map((sign) => sign.button));
+    J.signPlayerX = undefined;
   }
-  const ja = [];
-  for (const b of [...cx.children].sort(
-    (a, b) =>
-      Math.hypot(a.e.x - J.pos.x, a.e.z - J.pos.z) - Math.hypot(b.e.x - J.pos.x, b.e.z - J.pos.z),
-  )) {
+  const { x: playerX, z: playerZ } = J.pos;
+  if (J.signPlayerX !== playerX || J.signPlayerZ !== playerZ) {
+    J.signPlayerX = playerX;
+    J.signPlayerZ = playerZ;
+    for (const sign of buttons) {
+      const b = sign.button;
+      sign.distance = Math.hypot(b.e.x - playerX, b.e.z - playerZ);
+      const meters = Math.round(sign.distance);
+      if (sign.meters !== meters) {
+        sign.meters = meters;
+        b.title = meters + ' m';
+      }
+    }
+    buttons.sort(compareSigns);
+  }
+  const visible = J.visibleSigns;
+  visible.length = 0;
+  let edgeCount = 0;
+  const helpOpen = !$('jajuda').hidden;
+  for (const sign of buttons) {
+    const b = sign.button;
     // Clamp off-screen markers to the screen edge.
-    const v = new T.Vector3(b.e.x, 2.5, b.e.z).project(S.cam),
+    const v = signProjection.set(b.e.x, 2.5, b.e.z).project(S.cam),
       X = ((v.x + 1) / 2) * w,
       Y = ((1 - v.y) / 2) * h,
       l = 74,
@@ -2553,18 +2599,38 @@ function updateSigns() {
       x = w / 2 + (X - w / 2) * k,
       y = h / 2 + (Y - h / 2) * k,
       borda = k < 1;
-    b.hidden =
+    let hidden =
       v.z < -1 ||
       v.z > 1 ||
-      (borda && S.bairro && (J.mobile ? ja.length > 0 : ja.filter((q) => q[2]).length > 4)) ||
-      (J.mobile && ja.length > 2) ||
-      (!$('jajuda').hidden && x < 340) ||
-      ja.some(([p, q]) => Math.abs(p - x) < 150 && Math.abs(q - y) < 34);
-    b.classList.toggle('longe', borda);
-    if (!b.hidden) ja.push([x, y, borda]);
-    b.style.left = x + 'px';
-    b.style.top = y + 'px';
-    b.title = Math.round(Math.hypot(b.e.x - J.pos.x, b.e.z - J.pos.z)) + ' m';
+      (borda && S.bairro && (J.mobile ? visible.length > 0 : edgeCount > 4)) ||
+      (J.mobile && visible.length > 2) ||
+      (helpOpen && x < 340);
+    if (!hidden) {
+      for (const previous of visible) {
+        if (Math.abs(previous.x - x) < 150 && Math.abs(previous.y - y) < 34) {
+          hidden = true;
+          break;
+        }
+      }
+    }
+    if (b.hidden !== hidden) b.hidden = hidden;
+    if (sign.edge !== borda) {
+      sign.edge = borda;
+      b.classList.toggle('longe', borda);
+    }
+    if (!hidden) {
+      sign.x = x;
+      sign.y = y;
+      visible.push(sign);
+      if (borda) edgeCount++;
+    }
+    const left = Math.round(x * 2) / 2;
+    const top = Math.round(y * 2) / 2;
+    if (sign.left !== left || sign.top !== top) {
+      sign.left = left;
+      sign.top = top;
+      b.style.translate = `${left}px ${top}px`;
+    }
   }
 }
 
@@ -2605,56 +2671,122 @@ function toggleCamera() {
   S.sujo = true;
 }
 // Intersect the camera arm with floor plan edges. Retract immediately and extend gradually.
-function unobstructedDistance(dx, dz, subida, limite) {
+const CAMERA_MARGIN = 0.15;
+const CAMERA_BUILDING_RANGE = 40;
+// Allow for rounding in the world-space prefilter before testing in the local frame.
+const CAMERA_BOUNDS_PADDING = 0.001;
+const cameraRay = { dx: 0, dz: 0, rise: 0, limit: 0 };
+function cameraEdge(a, b, e, f, top) {
   const { x, y, z } = J.pos;
-  function borda(a, b, e, f, topo, margem = 0.15) {
-    const u = e - a,
-      v = f - b,
-      det = dx * v - dz * u;
-    if (Math.abs(det) < 1e-7) return;
-    const d = ((a - x) * v - (b - z) * u) / det;
-    if (d < 0 || d > limite + margem || y + 1 + d * subida > topo) return;
-    const t = ((a - x) * dz - (b - z) * dx) / det;
-    if (t >= 0 && t <= 1) limite = Math.min(limite, Math.max(0.06, d - margem));
+  const { dx, dz, rise, limit } = cameraRay;
+  const u = e - a,
+    v = f - b,
+    det = dx * v - dz * u;
+  if (Math.abs(det) < 1e-7) return;
+  const d = ((a - x) * v - (b - z) * u) / det;
+  if (d < 0 || d > limit + CAMERA_MARGIN || y + 1 + d * rise > top) return;
+  const t = ((a - x) * dz - (b - z) * dx) / det;
+  if (t >= 0 && t <= 1) cameraRay.limit = Math.min(limit, Math.max(0.06, d - CAMERA_MARGIN));
+}
+function cameraBox(a, b, e, f, h) {
+  cameraEdge(a, b, e, b, h);
+  cameraEdge(e, b, e, f, h);
+  cameraEdge(e, f, a, f, h);
+  cameraEdge(a, f, a, b, h);
+}
+function cameraObstacleBounds(o) {
+  const [a, b, e, f, w] = o.d;
+  if (o.t === 'circulo') {
+    // The collision square is axis-aligned in the local frame and may rotate in world space.
+    const radius = e * Math.SQRT2;
+    return { left: a - radius, right: a + radius, bottom: b - radius, top: b + radius };
   }
-  function caixa(a, b, e, f, h) {
-    borda(a, b, e, b, h);
-    borda(e, b, e, f, h);
-    borda(e, f, a, f, h);
-    borda(a, f, a, b, h);
+  const halfWidth = o.t === 'barra' ? w / 2 : 0;
+  return {
+    left: Math.min(a, e) - halfWidth,
+    right: Math.max(a, e) + halfWidth,
+    bottom: Math.min(b, f) - halfWidth,
+    top: Math.max(b, f) + halfWidth,
+  };
+}
+function unobstructedDistance(dx, dz, subida, limite) {
+  cameraRay.dx = dx;
+  cameraRay.dz = dz;
+  cameraRay.rise = subida;
+  cameraRay.limit = limite;
+  if (J.andar && S.dentro) for (const { r } of J.andar.salas) cameraBox(...r, J.y + 2.8);
+  if (S.dentro?.k) return cameraRay.limit;
+
+  const frame = S.quadro;
+  const solids = S.solidos;
+  if (J.cameraFrame !== frame || !J.cameraBuildings) {
+    J.cameraFrame = frame;
+    J.cameraBuildings = new WeakMap();
+    J.cameraSolids = null;
   }
-  if (J.andar && S.dentro) for (const { r } of J.andar.salas) caixa(...r, J.y + 2.8);
-  if (S.dentro?.k) return limite;
-  for (const [id, g] of S.predios) {
+  if (J.cameraSolids !== solids) {
+    J.cameraSolids = solids;
+    J.cameraObstacles = new WeakMap();
+  }
+  const { x, z } = J.pos;
+  const cos = frame ? Math.cos(frame.a) : 1;
+  const sin = frame ? Math.sin(frame.a) : 0;
+  const worldX = (frame?.x || 0) + x * cos + z * sin;
+  const worldY = (frame?.y || 0) + x * sin - z * cos;
+  const buildingCache = J.cameraBuildings;
+  for (const g of S.predios.values()) {
+    const { id, centro: center, topo: h } = g.userData;
     if (id === S.dentro?.id) continue;
-    const [cx, cy] = c.noQuadro(g.userData.centro);
-    if (Math.hypot(cx - x, cy + z) > limite + 40) continue;
-    const h = g.userData.topo,
-      p = c.formaDe(c.achaB(id)).map((q) => c.noQuadro(q));
-    p.forEach(([a, b], i) => {
+    const range = cameraRay.limit + CAMERA_BUILDING_RANGE;
+    if (Math.hypot(center[0] - worldX, center[1] - worldY) > range + CAMERA_BOUNDS_PADDING)
+      continue;
+    let building = buildingCache.get(g);
+    if (!building) {
+      building = { center: c.noQuadro(center), polygon: null };
+      buildingCache.set(g, building);
+    }
+    const [cx, cy] = building.center;
+    if (Math.hypot(cx - x, cy + z) > range) continue;
+    const p = (building.polygon ??= c.formaDe(c.achaB(id)).map((q) => c.noQuadro(q)));
+    for (let i = 0; i < p.length; i++) {
+      const [a, b] = p[i];
       const [e, f] = p[(i + 1) % p.length];
-      borda(a, -b, e, -f, h);
-    });
+      cameraEdge(a, -b, e, -f, h);
+    }
   }
-  for (const o of S.solidos) {
+  const obstacleCache = J.cameraObstacles;
+  for (const o of solids) {
     const h = cameraHeights[o.que];
-    if (!h) continue;
-    const s = transformObstacle(o, S.quadro?.B || null, null);
+    if (!h || !o.d) continue;
+    let obstacle = obstacleCache.get(o);
+    if (!obstacle) {
+      obstacle = cameraObstacleBounds(o);
+      obstacleCache.set(o, obstacle);
+    }
+    const reach = cameraRay.limit + CAMERA_MARGIN + CAMERA_BOUNDS_PADDING;
+    if (
+      worldX < obstacle.left - reach ||
+      worldX > obstacle.right + reach ||
+      worldY < obstacle.bottom - reach ||
+      worldY > obstacle.top + reach
+    )
+      continue;
+    const s = (obstacle.shape ??= transformObstacle(o, frame?.B || null, null));
     if (!s.d) continue;
     const [a, b, e, f, w] = s.d;
-    if (s.t === 'caixa') caixa(a, -f, e, -b, h);
-    else if (s.t === 'circulo') caixa(a - e, -b - e, a + e, -b + e, h);
+    if (s.t === 'caixa') cameraBox(a, -f, e, -b, h);
+    else if (s.t === 'circulo') cameraBox(a - e, -b - e, a + e, -b + e, h);
     else {
       const k = w / (2 * Math.hypot(e - a, f - b)),
         u = (f - b) * k,
         v = (e - a) * k;
-      borda(a + u, -b + v, e + u, -f + v, h);
-      borda(a - u, -b - v, e - u, -f - v, h);
-      borda(a - u, -b - v, a + u, -b + v, h);
-      borda(e - u, -f - v, e + u, -f + v, h);
+      cameraEdge(a + u, -b + v, e + u, -f + v, h);
+      cameraEdge(a - u, -b - v, e - u, -f - v, h);
+      cameraEdge(a - u, -b - v, a + u, -b + v, h);
+      cameraEdge(e - u, -f - v, e + u, -f + v, h);
     }
   }
-  return limite;
+  return cameraRay.limit;
 }
 const cameraHeights = {
   arvore: 8,
@@ -2667,14 +2799,15 @@ const cameraHeights = {
   escorregador: 2.9,
   balanco: 2.6,
 };
-function thirdPersonCamera() {
+const cameraSize = new T.Vector2();
+const cameraTarget = new T.Vector3();
+function thirdPersonCamera(w, h) {
   const V = J.vista,
-    { cam, canvas } = S,
+    { cam } = S,
     P = J.pos,
-    dt = J.dt || 0.016,
-    suave = (a, b, k) => T.MathUtils.damp(a, b, k, dt);
-  V.az = suave(V.az, V.destino, 16);
-  V.el = suave(V.el, V.inclina, 14);
+    dt = J.dt || 0.016;
+  V.az = T.MathUtils.damp(V.az, V.destino, 16, dt);
+  V.el = T.MathUtils.damp(V.el, V.inclina, 14, dt);
   const q = (V.az - PI / 4) / (PI / 2);
   if (S.dentro?.aberto && Math.abs(q - S.quarto) > 0.56) c.giraVista(Math.round(q) - S.quarto);
   S.az = V.az;
@@ -2682,36 +2815,36 @@ function thirdPersonCamera() {
     dz = Math.cos(V.az),
     d = (J.sala || S.dentro?.k ? 2.8 : 4.5) * V.zoom;
   const livre = unobstructedDistance(dx, dz, Math.tan(V.el), d * Math.cos(V.el));
-  V.raio = Math.min(livre, suave(V.raio ?? livre, livre, 6));
+  V.raio = Math.min(livre, T.MathUtils.damp(V.raio ?? livre, livre, 6, dt));
   const r = V.raio,
     altura = Math.max(r * Math.tan(V.el), Math.min(1.55, 2 - r * 0.48));
-  V.y = suave(V.y ?? P.y, P.y, 12);
+  V.y = T.MathUtils.damp(V.y ?? P.y, P.y, 12, dt);
   cam.position.set(P.x + dx * r, V.y + 1 + altura, P.z + dz * r);
   const k = Math.min(1, r / 2.8),
     frente = Math.min(1, J.vel / RUN_SPEED) * 0.5 * k;
   V.avanco.lerp(
-    new T.Vector3(Math.sin(J.rumo) * frente, 0, Math.cos(J.rumo) * frente),
+    cameraTarget.set(Math.sin(J.rumo) * frente, 0, Math.cos(J.rumo) * frente),
     1 - Math.exp(-dt * 7),
   );
   cam.lookAt(
-    V.avanco
-      .clone()
-      .multiplyScalar(Math.min(1, r))
-      .add(new T.Vector3(P.x, V.y + 0.93 + 0.5 * k, P.z)),
+    cameraTarget.set(P.x, V.y + 0.93 + 0.5 * k, P.z).addScaledVector(V.avanco, Math.min(1, r)),
   );
-  cam.aspect = canvas.clientWidth / (canvas.clientHeight || 1);
-  cam.fov = suave(
+  cam.aspect = w / (h || 1);
+  cam.fov = T.MathUtils.damp(
     cam.fov,
     55 + 9 * T.MathUtils.clamp((J.vel - WALK_SPEED) / (RUN_SPEED - WALK_SPEED), 0, 1),
     6,
+    dt,
   );
   cam.updateProjectionMatrix();
   cam.projectionMatrix.elements[8] = 0.29 * k;
   cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
 }
 function updateCamera() {
-  if (J.vista) thirdPersonCamera();
-  else isometricCamera();
+  // The frame has already updated the renderer's logical size from the canvas.
+  const { x: w, y: h } = S.render.getSize(cameraSize);
+  if (J.vista) thirdPersonCamera(w, h);
+  else isometricCamera(w || 1, h || 1);
   const t = J.t - J.impacto,
     cam = S.cam;
   if (!reducedMotion.matches && t < 0.3) {
@@ -2721,12 +2854,10 @@ function updateCamera() {
   }
   cam.updateMatrixWorld();
   updateStreetLampVisibility(cam);
-  updateSigns();
+  updateSigns(w, h);
 }
-function isometricCamera() {
-  const { cam, canvas, az } = S,
-    w = canvas.clientWidth || 1,
-    h = canvas.clientHeight || 1,
+function isometricCamera(w, h) {
+  const { cam, az } = S,
     casa = J.sala || S.dentro?.k,
     e = Math.atan(1 / Math.SQRT2),
     alt =
@@ -2995,10 +3126,12 @@ function updateStreetLampVisibility(cam) {
   }
 }
 
+const compareLightDistance = (a, b) => a[0] - b[0];
 function updateLighting() {
-  const l = [],
+  const l = (J.lightCandidates ??= []),
     n = S.fx?.nivel ? S.fx.u.uNoite.value : +!!S.noite,
     indoors = !!S.dentro;
+  l.length = 0;
   J.lightsIndoors = indoors;
   J.roomLightsChanged = false;
   for (const e of J.efeitos.values())
@@ -3034,11 +3167,12 @@ function updateLighting() {
         ]);
       }
     }
-  if (l.length > 1) l.sort((a, b) => a[0] - b[0]);
+  if (l.length > 1) l.sort(compareLightDistance);
   const streetAtNight = S.noite && !indoors;
   if (streetAtNight) selectStreetLamps(l);
   J.selectedStreetLights = streetAtNight ? l : null;
-  J.luzes.forEach((p, i) => {
+  for (let i = 0; i < J.luzes.length; i++) {
+    const p = J.luzes[i];
     const q = l[i];
     p.intensity = q ? q[5] : 0;
     if (q) {
@@ -3046,8 +3180,9 @@ function updateLighting() {
       p.color.set(q[4]);
       p.distance = q[6];
     }
-  });
+  }
 }
+const playerLookTarget = new T.Vector3();
 function renderFrame(agora = performance.now()) {
   J.dt = Math.max(0.001, (agora - (J.antes || agora - 16)) / 1000);
   J.antes = agora;
@@ -3081,7 +3216,7 @@ function renderFrame(agora = performance.now()) {
   updateDoors();
   const i = J.real?.i || closestTarget();
   J.p.fantasma.visible = !S.cam.isPerspectiveCamera;
-  J.p.olhaPara?.(i ? i.caixas[0].getCenter(new T.Vector3()) : null);
+  J.p.olhaPara?.(i ? i.caixas[0].getCenter(playerLookTarget) : null);
   if (J.real) {
     if (!J.real.i.o) J.real.i.caixas[0].getCenter(J.real.g.position);
     J.real.g.scale.setScalar(spring((J.t - J.real.inicio) / 0.29, 0.06));
@@ -3146,14 +3281,17 @@ function followFinger(dt) {
   return velocity;
 }
 
+const movementTarget = new T.Vector3();
 function stepSimulation(dt) {
   J.t += dt;
   const P = J.pos,
     az = J.vista?.az ?? PI / 4 + (S.quarto * PI) / 2;
   let vel = 0;
   const q = J.esperas;
-  J.esperas = q.filter((e) => e.ate > J.t);
-  for (const e of q) if (e.ate <= J.t) e.ok();
+  if (q.length) {
+    J.esperas = q.filter((e) => e.ate > J.t);
+    for (const e of q) if (e.ate <= J.t) e.ok();
+  }
   const t = J.teclas,
     h = (t.has('d') ? 1 : 0) - (t.has('a') ? 1 : 0),
     v = (t.has('w') ? 1 : 0) - (t.has('s') ? 1 : 0);
@@ -3162,7 +3300,7 @@ function stepSimulation(dt) {
   if ((andaTecla || following) && J.tarefa) interruptTask();
   if (J.preso || J.desliza || J.tarefa || following) J.mov.setScalar(0);
   else {
-    const alvo = new T.Vector3(
+    const alvo = movementTarget.set(
       h * Math.cos(az) - v * Math.sin(az),
       0,
       -h * Math.sin(az) - v * Math.cos(az),
@@ -3244,13 +3382,15 @@ function stepSimulation(dt) {
   animateDoors(dt);
   animateGates(dt);
   rollBalls(dt);
-  for (const e of [...J.efeitos.values()]) {
-    e.t += dt;
-    e.passo?.(e.t, dt);
+  if (J.efeitos.size) {
+    for (const e of [...J.efeitos.values()]) {
+      e.t += dt;
+      e.passo?.(e.t, dt);
+    }
   }
-  if (J.marcas) J.marcas = J.marcas.filter((f) => !f());
+  if (J.marcas?.length) J.marcas = J.marcas.filter((f) => !f());
   J.alvoCam.lerp(
-    new T.Vector3(P.x, (ocupado && !J.preso ? (J.yChao ?? P.y) : P.y) + 0.85, P.z),
+    movementTarget.set(P.x, (ocupado && !J.preso ? (J.yChao ?? P.y) : P.y) + 0.85, P.z),
     1 - Math.exp(-dt * (J.alvoCam.distanceTo(P) > 12 ? 30 : 7)),
   );
   if (!ocupado) J.yChao = P.y;

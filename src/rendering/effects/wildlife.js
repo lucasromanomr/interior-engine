@@ -1,6 +1,8 @@
 // Block activity includes moving cars, birds, pigeons, butterflies, and two cats.
 // Everything lives in F.grupo and stays out of collision data and the GLB. Ground decals stand in for per-frame shadow updates.
 // Simulation coordinates (x, y) become (x, height, -y) in the scene. Animals and vehicles are modeled facing +x.
+import { SHADOWS } from '../feature-flags.js';
+
 const ROUTE_STEP = 0.5,
   CAR_COUNT = 5,
   WHEEL_RADIUS = 0.33,
@@ -661,11 +663,9 @@ export function cria(F) {
   };
 
   const G = buildCarGeometry(T),
-    paintMaterial = new T.MeshPhysicalMaterial({
-      roughness: 0.38,
-      metalness: 0.15,
-      clearcoat: 1,
-      clearcoatRoughness: 0.12,
+    paintMaterial = new T.MeshStandardMaterial({
+      roughness: 0.27,
+      metalness: 0.18,
     }),
     trimMaterial = new T.MeshStandardMaterial({ roughness: 0.7, vertexColors: true }),
     glass = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.15 }),
@@ -741,6 +741,7 @@ export function cria(F) {
       activityGroup,
     );
   shadowDecals.renderOrder = 2;
+  shadowDecals.visible = SHADOWS;
   const headlightBeams = inst(
     groundQuad,
     new T.MeshBasicMaterial({

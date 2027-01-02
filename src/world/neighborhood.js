@@ -113,6 +113,7 @@ class Neighborhood {
     this.centro = [(this.caixa[0] + this.caixa[2]) / 2, (this.caixa[1] + this.caixa[3]) / 2];
     this.vista = new Vista();
     this.luz = new Vista();
+    this.captureView = new Vista();
     this.batches = new Map();
     this.itens = [];
     this.extras = [];
@@ -515,14 +516,22 @@ class Neighborhood {
       if (this.isEnabled(it) && it.tam * L.escala > 0.6 && L.caixa(it))
         for (const p of it.partes) appendDrawRange(p.l.luz, p);
   }
-  // Draw all enabled geometry for reflections and height-map cameras.
-  tudoLigado() {
+  updateCaptureRanges(cam, mundo, height, sidePlanesOnly, minPixels = 0.6) {
+    const C = this.captureView;
+    C.poe(cam, mundo, height, sidePlanesOnly);
     for (const x of this.batches.values()) {
-      x.ensureDrawCapacity();
-      x.vista.n = 0;
+      if (!x.capture || x.capture.de.length < x.partes) {
+        const capacity = x.partes + 64;
+        x.capture = { de: new Int32Array(capacity), quanto: new Int32Array(capacity), n: 0 };
+      }
+      x.capture.n = 0;
     }
     for (const it of this.itens)
-      if (this.isEnabled(it)) for (const p of it.partes) appendDrawRange(p.l.vista, p);
+      if (this.isEnabled(it) && C.caixa(it) && (!minPixels || it.tam * C.ponto(it) > minPixels))
+        for (const p of it.partes) appendDrawRange(p.l.capture, p);
+    for (const x of this.batches.values()) this.setDrawRanges(x, x.capture);
+  }
+  restoreViewRanges() {
     for (const x of this.batches.values()) this.setDrawRanges(x, x.vista);
   }
 

@@ -302,38 +302,52 @@ function adaptResolution() {
   let lastFrame = 0;
   let total = 0;
   let frames = 0;
-  let previousAverage = 0;
-  const startingResolution = celular.resolucao;
+  let trial = null;
+  let sampleAfter = 0;
+  let retryDelay = 180000;
 
-  function sample(now) {
-    if (window.fx?.visualPanel) {
-      delete celular.sampleResolution;
+  function sample(now, rateLimited = false) {
+    const fx = window.fx;
+    if (fx && (fx.nivel || !fx.q.auto)) {
+      if (trial) celular.resolucao = trial.resolution;
+      trial = null;
+      total = frames = lastFrame = 0;
       return;
     }
-    const interval = now - lastFrame;
-    lastFrame = now;
-    if (document.hidden || interval >= 200) {
-      total = frames = 0;
-    } else if (interval > 0) {
-      total += interval;
-      frames++;
+    if (document.hidden || rateLimited || fx?.S.ritmoLimitado || now < sampleAfter) {
+      total = frames = lastFrame = 0;
+      return;
     }
-
-    if (frames >= 90) {
-      const average = total / frames;
+    const interval = lastFrame ? now - lastFrame : 0;
+    lastFrame = now;
+    if (interval >= 200) {
       total = frames = 0;
-      // Restore resolution if a lower DPR did not improve frame time, such as at a fixed 30 Hz.
-      if (previousAverage && average > previousAverage * 0.9) {
-        celular.resolucao = startingResolution;
-        delete celular.sampleResolution;
+      return;
+    }
+    if (interval <= 0) return;
+    total += interval;
+    if (++frames < 90) return;
+
+    const average = total / frames;
+    total = frames = 0;
+    if (trial) {
+      if (average > trial.average * 0.9) {
+        // Fixed display rates and CPU limits can make a lower DPR ineffective.
+        celular.resolucao = trial.resolution;
+        sampleAfter = now + retryDelay;
+        retryDelay = Math.min(600000, retryDelay * 2);
+        trial = null;
         return;
       }
-      if (average > 24 && celular.resolucao > 1) {
-        previousAverage = average;
-        celular.resolucao = Math.max(1, celular.resolucao - 0.5);
-      } else {
-        previousAverage = 0;
-      }
+      trial = null;
+      retryDelay = 180000;
+    }
+    const current = Math.min(celular.resolucao, window.devicePixelRatio || 1);
+    if (average > 20 && current > 0.75) {
+      trial = { resolution: celular.resolucao, average };
+      celular.resolucao = current > 1 ? Math.max(1, current - 0.5) : 0.75;
+      lastFrame = 0;
+      sampleAfter = now + 1500;
     }
   }
   celular.sampleResolution = sample;

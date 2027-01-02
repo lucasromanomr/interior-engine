@@ -40,6 +40,15 @@ export function sorteio(txt) {
 }
 
 /* ---------- Geometry batching ---------- */
+const sameVertex = (p, a, b) =>
+  p[a * 3] === p[b * 3] && p[a * 3 + 1] === p[b * 3 + 1] && p[a * 3 + 2] === p[b * 3 + 2];
+
+// Peca emits quads as consecutive triangles (a, b, c) and (a, c, d).
+export const isQuad = (positions, vertex, count) =>
+  vertex + 5 < count &&
+  sameVertex(positions, vertex, vertex + 3) &&
+  sameVertex(positions, vertex + 2, vertex + 4);
+
 const materials = new Map();
 function material(cor) {
   if (!materials.has(cor)) {

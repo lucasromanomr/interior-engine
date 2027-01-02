@@ -1,12 +1,14 @@
 import * as T from 'three';
+import { EXTERIOR_LIGHT } from '../feature-flags.js';
 import { buildWindowLayout } from './window-layout.js';
-import { injectWindowLighting } from './window-shader.js';
+import { injectWindowLighting, installPointLightVisibility } from './window-shader.js';
 
 const litShaders = new Set(['lambert', 'phong', 'physical', 'toon']);
 const lightingByRenderer = new WeakMap();
 let installed = false;
 
 export function createWindowLighting(state) {
+  installPointLightVisibility();
   const { render, sol } = state;
   const uniforms = {
     windowLayout: { value: null },
@@ -117,7 +119,7 @@ export function createWindowLighting(state) {
     const sun = uniforms.windowSun.value;
     if (hasAstro) sun.copy(astro).normalize();
     else sun.subVectors(sol.position, sol.target.position).normalize();
-    level.w = Number(sun.y > 0 && (hasAstro || !state.noite));
+    level.w = Number(EXTERIOR_LIGHT && sun.y > 0 && (hasAstro || !state.noite));
   }
 
   return { uniforms, enable, enableMeshes, update };

@@ -5,9 +5,75 @@
 <meta name="theme-color" content="#0d2a32"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Interiores">
 <link rel="manifest" href="manifest.webmanifest"><link rel="icon" type="image/png" href="icons/icon-192.png"><link rel="apple-touch-icon" href="icons/icon-apple-180.png">
 <meta name="claude:search" content="Editor isométrico de interiores em 3D, no navegador. Traz mais de 150 móveis de sala, jantar, cozinha, quarto, infantil, banheiro, lavanderia, escritório, varanda, lazer, iluminação e decoração, com busca e uma galeria de 27 cômodos prontos, 9 casas completas, de 1 a 4 quartos, com e sem suíte, e 9 prédios de vários andares, com escada, elevadores, corredores, portaria e de 1 a 9 apartamentos por andar. Tem também um gerador procedural: escolha o tipo, os quartos, os andares e o estilo, e ele desenha e mobilia cômodos, casas e prédios. O botão Quarteirão mostra por fora um quarteirão com ruas, oito prédios, árvores e carros. Abre no gerador, com uma casa nova, e traz também o escritório Atlas, com cada móvel do Atlas como objeto separado: bancadas, aéreos, nicho, mesa, cadeira, monitores, cidade em blocos, portas e janela. A pessoa arrasta, gira, troca acabamentos, salva o cômodo e exporta em GLB para jogos.">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" media="print" onload="this.media='all'">
+<noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap"></noscript>
 <link rel="stylesheet" href="./src/ui/styles/main.css">
-<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script></head>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+<link rel="modulepreload" href="./vendor/three.module.min.js">
+<link rel="modulepreload" href="./src/editor/editor.js">
+<link rel="modulepreload" href="./src/app/install.js">
+<link rel="modulepreload" href="./vendor/GLTFExporter.js">
+<link rel="modulepreload" href="./src/rendering/feature-flags.js">
+<link rel="modulepreload" href="./src/assets/catalog.js">
+<link rel="modulepreload" href="./src/generation/templates/presets.js">
+<link rel="modulepreload" href="./src/generation/templates/houses.js">
+<link rel="modulepreload" href="./src/assets/furniture.js">
+<link rel="modulepreload" href="./src/assets/atlas.js">
+<link rel="modulepreload" href="./src/assets/model-loader.js">
+<link rel="modulepreload" href="./src/generation/building-assembly.js">
+<link rel="modulepreload" href="./src/generation/index.js">
+<link rel="modulepreload" href="./src/generation/procedural.js">
+<link rel="modulepreload" href="./src/assets/styles.js">
+<link rel="modulepreload" href="./src/editor/floor-mesh.js">
+<link rel="modulepreload" href="./src/persistence/zip.js">
+<link rel="modulepreload" href="./src/editor/history.js">
+<link rel="modulepreload" href="./src/editor/placement.js">
+<link rel="modulepreload" href="./src/persistence/project-codec.js">
+<link rel="modulepreload" href="./src/persistence/project-storage.js">
+<link rel="modulepreload" href="./src/app/bootstrap.js">
+<link rel="modulepreload" href="./src/i18n/pt-BR.js">
+<link rel="modulepreload" href="./vendor/RoundedBoxGeometry.js">
+<link rel="modulepreload" href="./src/rendering/materials/style-materials.js">
+<link rel="modulepreload" href="./src/rendering/mesh-primitives.js">
+<link rel="modulepreload" href="./src/rendering/mesh-batching.js">
+<link rel="modulepreload" href="./src/rendering/walls.js">
+<link rel="modulepreload" href="./src/generation/templates/rooms.js">
+<link rel="modulepreload" href="./src/assets/furniture/geometry.js">
+<link rel="modulepreload" href="./src/assets/furniture/living-room.js">
+<link rel="modulepreload" href="./src/assets/furniture/dining-room.js">
+<link rel="modulepreload" href="./src/assets/furniture/kitchen.js">
+<link rel="modulepreload" href="./src/assets/furniture/bedroom.js">
+<link rel="modulepreload" href="./src/assets/furniture/kids-room.js">
+<link rel="modulepreload" href="./src/assets/furniture/bathroom.js">
+<link rel="modulepreload" href="./src/assets/furniture/laundry-room.js">
+<link rel="modulepreload" href="./src/assets/furniture/office.js">
+<link rel="modulepreload" href="./src/assets/furniture/outdoor.js">
+<link rel="modulepreload" href="./src/assets/furniture/recreation.js">
+<link rel="modulepreload" href="./src/assets/furniture/lighting.js">
+<link rel="modulepreload" href="./src/assets/furniture/decor.js">
+<link rel="modulepreload" href="./src/assets/furniture/doors-and-windows.js">
+<link rel="modulepreload" href="./src/assets/furniture/building.js">
+<link rel="modulepreload" href="./src/assets/loading/atlas-geometry.js">
+<link rel="modulepreload" href="./src/assets/loading/model-resource.js">
+<link rel="modulepreload" href="./src/assets/loading/glb-decoder.js">
+<link rel="modulepreload" href="./src/generation/templates/blocks.js">
+<link rel="modulepreload" href="./src/generation/templates/building-presets.js">
+<link rel="modulepreload" href="./src/generation/furnishing.js">
+<link rel="modulepreload" href="./src/generation/layout.js">
+<link rel="modulepreload" href="./src/generation/lighting-layout.js">
+<link rel="modulepreload" href="./src/generation/placement-geometry.js">
+<link rel="modulepreload" href="./src/generation/room-placement.js">
+<link rel="modulepreload" href="./src/generation/templates/seeded-random.js">
+<link rel="modulepreload" href="./src/generation/templates/room-style.js">
+<link rel="modulepreload" href="./src/generation/templates/room-layout.js">
+<link rel="modulepreload" href="./src/generation/templates/furnishing-attempts.js">
+<link rel="modulepreload" href="./src/rendering/lod.js">
+<link rel="modulepreload" href="./src/assets/furniture/finishes.js">
+<link rel="modulepreload" href="./src/assets/furniture/shared-shapes.js">
+<link rel="modulepreload" href="./src/generation/clearance.js">
+<link rel="modulepreload" href="./src/generation/random.js">
+<link rel="modulepreload" href="./src/assets/loading/lod-worker-client.js">
+</head>
 <body>
 <claude-header>
 <h1>Editor de interiores</h1>

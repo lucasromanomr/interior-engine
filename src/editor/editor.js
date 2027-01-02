@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { GLTFExporter } from '../../vendor/GLTFExporter.js';
+import { SHADOWS } from '../rendering/feature-flags.js';
 import {
   MODULOS,
   medidasDe,
@@ -26,6 +27,7 @@ import {
 import { PRONTOS, GRUPOS_PRONTOS } from '../generation/templates/presets.js';
 import { CASAS } from '../generation/templates/houses.js';
 import { comLeve } from '../assets/furniture.js';
+import { atlasModels } from '../assets/atlas.js';
 import * as MODELOS from '../assets/model-loader.js';
 import { PREDIOS, ANDARES, PE, montaPredio, montaAndar } from '../generation/building-assembly.js';
 import { completaIluminacao } from '../generation/index.js';
@@ -53,11 +55,9 @@ import {
 
 const $ = (id) => document.getElementById(id);
 try {
-  await carregarAtlas((t) => {
-    $('aviso').textContent = t + '…';
-  });
+  await carregarAtlas();
 } catch (x) {
-  $('aviso').textContent = 'Os móveis do Atlas não carregaram. Recarregue a página.';
+  $('aviso').textContent = 'O catálogo do Atlas não carregou. Recarregue a página.';
   throw x;
 }
 await MODELOS.iniciar();
@@ -170,18 +170,18 @@ const canvas = $('cena'),
   viewCamera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 400);
 let render;
 try {
-  render = new T.WebGLRenderer({ canvas, antialias: true });
+  render = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
 } catch {
   $('aviso').textContent =
     'Este navegador não conseguiu abrir o 3D. Ative a aceleração gráfica e recarregue.';
   throw Error('WebGL unavailable');
 }
-render.shadowMap.enabled = true;
+render.shadowMap.enabled = SHADOWS;
 render.shadowMap.autoUpdate = false;
 render.shadowMap.type = T.PCFShadowMap;
 const skyLight = new T.HemisphereLight('#ffffff', '#b9b2a8', 2.1),
   sunLight = new T.DirectionalLight('#fff4e6', 1.7);
-sunLight.castShadow = true;
+sunLight.castShadow = SHADOWS;
 sunLight.shadow.mapSize.set(2048, 2048);
 sunLight.shadow.bias = -0.0004;
 sunLight.shadow.normalBias = 0.015;
@@ -263,14 +263,22 @@ function releaseModel(g) {
 const loadedModels = new Set();
 let esperaLote = 0;
 MODELOS.aoCarregar((id, falhou) => {
-  if (falhou) showNotice(`O modelo "${falhou}" não carregou.`);
-  else loadedModels.add(id);
+  if (falhou) {
+    showNotice(
+      id === atlasModels.id
+        ? 'Os móveis do Atlas não carregaram. Verifique a conexão e tente de novo.'
+        : `O modelo "${falhou}" não carregou.`,
+    );
+  } else {
+    loadedModels.add(id);
+    if (id === atlasModels.id) retryAtlasThumbnails();
+  }
   clearTimeout(esperaLote);
   esperaLote = setTimeout(replacePlaceholders, MODELOS.faltam() ? 200 : 0);
 });
-function replacePlaceholders() {
-  if (!loadedModels.size || (activeProject?.predio && MODELOS.faltam())) return;
-  const eh = (m) => loadedModels.has(MODULOS[m].arquivo);
+function replacePlaceholders(ready = false) {
+  if (!loadedModels.size || (!ready && activeProject?.predio && MODELOS.faltam())) return;
+  const eh = (m) => loadedModels.has(MODELOS.chaveModelo(m));
   for (const [k, m] of modelMeshes)
     if (eh(JSON.parse(k)[0])) {
       modelMeshes.delete(k);
@@ -1074,6 +1082,10 @@ function restoreSnapshot(txt) {
   activeProject = JSON.parse(txt);
   if (!findObject(selectedId)) selectedId = null;
   usarEstilo(activeProject.estilo);
+  if (!atlasModels.ready) {
+    const atlasObject = activeProject.objetos.find((o) => MODULOS[o.modulo].atlas);
+    if (atlasObject) void MODELOS.tenta([atlasObject.modulo]);
+  }
   refreshEditor();
   persistProject();
 }
@@ -1213,6 +1225,7 @@ function selectObject(id) {
 }
 function beginPlacement(modulo) {
   cancelPlacement();
+  if (MODULOS[modulo].atlas && !atlasModels.ready) void MODELOS.tenta([modulo]);
   const antes = JSON.stringify(activeProject),
     o = { id: nextObjectId(), modulo, x: -9999, y: -9999, giro: 0, medidas: {}, materiais: {} };
   if (MODULOS[modulo].elevacao) o.elevacao = MODULOS[modulo].elevacao;
@@ -2028,8 +2041,16 @@ const previewObserver = new IntersectionObserver(
     },
     { root: $('lista'), rootMargin: '300px' },
   ),
-  previewQueue = new Set();
+  previewQueue = new Set(),
+  failedAtlasThumbnails = new Set();
 let takingPreview = false;
+function retryAtlasThumbnails() {
+  for (const button of failedAtlasThumbnails) {
+    previewObserver.unobserve(button);
+    previewObserver.observe(button);
+  }
+  failedAtlasThumbnails.clear();
+}
 function drawThumbnail(button) {
   if (!thumbnail) {
     const r = new T.WebGLRenderer({ antialias: true, alpha: true }),
@@ -2073,10 +2094,18 @@ async function renderThumbnails() {
       }
       const moduleId = button.dataset.m;
       try {
-        if (MODULOS[moduleId].arquivo) await MODELOS.garante([moduleId]);
+        if (MODELOS.chaveModelo(moduleId)) await MODELOS.garante([moduleId]);
       } catch {
-        previewQueue.delete(button);
-        previewObserver.unobserve(button);
+        if (MODELOS.chaveModelo(moduleId) === atlasModels.id) {
+          for (const pending of previewQueue) {
+            if (MODELOS.chaveModelo(pending.dataset.m) !== atlasModels.id) continue;
+            previewQueue.delete(pending);
+            failedAtlasThumbnails.add(pending);
+          }
+        } else {
+          previewQueue.delete(button);
+          previewObserver.unobserve(button);
+        }
         continue;
       }
       if (!editorVisible()) break;
@@ -2225,15 +2254,20 @@ async function serializeGlb(group) {
   return new Uint8Array(await exporter.parseAsync(group, { binary: true }));
 }
 async function glb(so) {
+  const project = activeProject;
   await MODELOS.tenta(
     so
       ? [so.modulo]
-      : [
-          ...activeProject.objetos,
-          ...(activeProject.predio?.tipos || []).flatMap((t) => t.objetos || []),
-        ].map((o) => o.modulo),
+      : [...project.objetos, ...(project.predio?.tipos || []).flatMap((t) => t.objetos || [])].map(
+          (o) => o.modulo,
+        ),
+    { requireAtlas: true },
   );
-  if (!so && activeProject.predio) return buildingGlb();
+  if (!so && project !== activeProject) throw Error('The project changed during export');
+  if (!so && project.predio) {
+    replacePlaceholders(true);
+    return buildingGlb();
+  }
   const fora = [],
     g = new T.Group();
   g.name = so ? 'objeto' : 'cena';
@@ -2407,6 +2441,10 @@ function openPreset(n) {
         ? 'Casa montada. Toque no nome de um cômodo para abrir só ele.'
         : `${n}: cômodo montado. Desfazer traz o seu de volta.`,
   );
+  if (n === 'Atlas') {
+    const moduleIds = project.objetos.map((o) => o.modulo);
+    return MODELOS.garante(moduleIds).then(() => replacePlaceholders(true));
+  }
 }
 const presetPreviewPath = (n) =>
   './data/rooms/' +
@@ -2454,7 +2492,7 @@ for (const [g, nomes] of [
     b.dataset.c = n;
     b.onclick = () => {
       $('galeria').close();
-      openPreset(n);
+      void openPreset(n)?.catch(() => {});
     };
     d.append(b);
   }
@@ -2755,12 +2793,15 @@ $('abregerar').onclick = () => showGeneratorPanel($('gerar').hidden);
 // Validate a generated floor and wait for its models.
 async function prepareFloor(input) {
   const project = removeInvalidPlacements(sanitizeProject(input));
-  const models = [
-    ...new Set(project.objetos.map((object) => object.modulo).filter((id) => MODULOS[id].arquivo)),
-  ];
+  const byResource = new Map();
+  for (const object of project.objetos) {
+    const key = MODELOS.chaveModelo(object.modulo);
+    if (key) byResource.set(key, object.modulo);
+  }
+  const models = [...byResource.values()];
   // Limit concurrent GLB loading while refilling slots as they complete.
   const loadNext = async () => {
-    while (models.length) await MODELOS.tenta([models.pop()]);
+    while (models.length) await MODELOS.tenta([models.pop()], { requireAtlas: true });
   };
   await Promise.all(Array.from({ length: Math.min(models.length, 8) }, loadNext));
   return project;

@@ -157,6 +157,37 @@ const LIGHTING_END = `
 const DIRECTIONAL_LOOP =
   /(getDirectionalLightInfo\( directionalLight, directLight \);)([\s\S]*?)(\n\s*\}\s*#pragma unroll_loop_end)/;
 const POINT_LIGHT = 'getPointLightInfo( pointLight, geometryPosition, directLight );';
+const POINT_DIRECT = /^\t\t(RE_Direct\( directLight,[^\n]+\);)$/m;
+const VISIBLE_POINT_DIRECT = `
+		#if defined( TOON ) && ! defined( USE_GRADIENTMAP )
+			// The procedural toon gradient uses fwidth, so evaluate it in uniform control flow.
+			if ( pointLight.color != vec3( 0.0 ) ) {
+				vec3 irradiance = getGradientIrradiance( geometryNormal, directLight.direction ) * directLight.color;
+				if ( directLight.visible ) reflectedLight.directDiffuse += irradiance * BRDF_Lambert( material.diffuseColor );
+			}
+		#else
+			if ( directLight.visible ) {
+				$1
+			}
+		#endif`;
+let pointLightVisibilityInstalled = false;
+
+export function installPointLightVisibility() {
+  if (pointLightVisibilityInstalled) return;
+
+  const chunk = ShaderChunk.lights_fragment_begin;
+  const start = chunk.indexOf(POINT_LIGHT);
+  const end = chunk.indexOf('#pragma unroll_loop_end', start);
+  const loop = chunk.slice(start, end);
+  if (start < 0 || end < 0 || !POINT_DIRECT.test(loop)) {
+    throw new Error('Three.js point-light loop changed');
+  }
+
+  // Keep the light-info call and unroll pragmas intact for the sky and room patches.
+  ShaderChunk.lights_fragment_begin =
+    chunk.slice(0, start) + loop.replace(POINT_DIRECT, VISIBLE_POINT_DIRECT) + chunk.slice(end);
+  pointLightVisibilityInstalled = true;
+}
 
 export function injectWindowLighting(shader, uniforms) {
   const begin = '#include <lights_fragment_begin>';
@@ -192,10 +223,6 @@ export function injectWindowLighting(shader, uniforms) {
 				directLight.visible = false;
 			}
 		}`,
-    )
-    .replace(
-      'if ( receiveShadow ) directLight.color *= ceuSombraLampada();',
-      'if ( receiveShadow && directLight.visible ) directLight.color *= ceuSombraLampada();',
     );
 
   // The live end chunk adds electric irradiance and room reflections after the sky terms are gated.

@@ -2,6 +2,7 @@
 // The game blends those clips and applies clothing, gaze, and terrain adjustments. Units are meters, with the feet at the origin and +Z forward.
 import * as T from 'three';
 import { GLTFLoader } from '../../vendor/GLTFLoader.js';
+import { SHADOWS } from '../rendering/feature-flags.js';
 import { adjustFeet, clamp, UP_AXIS, X_AXIS } from './character/foot-placement.js';
 
 const PI = Math.PI,
@@ -186,6 +187,7 @@ class Character {
     );
     this.chao.rotation.x = -PI / 2;
     this.chao.position.y = 0.015;
+    this.chao.visible = SHADOWS;
     this.g.add(this.chao);
     this.#resources.add(this.chao.geometry).add(this.chao.material).add(this.chao.material.map);
     this.veste(0);
@@ -220,7 +222,7 @@ class Character {
   deita(v) {
     this.deitado = v;
     this.corpo.rotation.x = v ? -PI / 2 : 0;
-    this.chao.visible = !v;
+    this.chao.visible = SHADOWS && !v;
   }
   olhaPara(v) {
     this.lookTarget = v;

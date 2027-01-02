@@ -2,6 +2,7 @@
 // The shared Three.js shader chunks require USE_FOG. The interior editor renders without fog.
 // The ceu uniform prefix avoids GLSL redeclarations of shared names from F.u, such as uSol and uTempo.
 import * as T from 'three';
+import { SHADOWS } from '../feature-flags.js';
 import { SOMBRA, criaSombras } from './shadows.js';
 
 const { sin, cos, min, max, PI, abs, hypot } = Math,
@@ -22,6 +23,7 @@ const DAYLIGHT = [
 ];
 const ENVIRONMENT_WEATHER_INTERVAL_MS = 500;
 const ENVIRONMENT_RAIN_SETTLED = 0.01;
+const ENVIRONMENT_CACHE_LIMIT = 3;
 
 /* ---------- Palette by solar elevation in degrees ---------- */
 // Zenith, horizon, solar glow, direct light, skylight, ground bounce, fog, and the intensities of direct light, skylight, and glow.
@@ -213,7 +215,7 @@ const FOG_VERTEX_PARS = `#ifdef USE_FOG
 #endif`;
 function patchShaderChunks() {
   const C = T.ShaderChunk;
-  if (C.ceuPronto) return;
+  if (C.ceuPronto !== undefined) return;
   C.ceuPronto = '';
   C.fog_pars_vertex = FOG_VERTEX_PARS;
   C.fog_vertex = FOG_VERTEX;
@@ -258,7 +260,7 @@ function patchShaderChunks() {
       lamp +
         `
 		#if defined( USE_FOG ) && defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 1 && UNROLLED_LOOP_INDEX == 0
-			if ( receiveShadow ) directLight.color *= ceuSombraLampada();
+			if ( receiveShadow && directLight.visible ) directLight.color *= ceuSombraLampada();
 		#endif`,
     ) +
     directionalLightLoop +
@@ -364,7 +366,7 @@ export function cria(F) {
     ceuCantos: { value: 0 },
     uNuvemMapa: { value: buildNoiseTexture() },
     ceuNevoa: v4(0.001, 0.05, 0.5, 420),
-    ceuNuvem: v4(0, 0, 0.45, 0.5),
+    ceuNuvem: v4(0, 0, 0.45, SHADOWS ? 0.5 : 0),
     ceuNuvemNivel: { value: 1 },
     ceuAmbNuvem: { value: 0 },
     ceuLuz: v(),
@@ -411,7 +413,7 @@ void main() { vN = uv; vD = vec3( ( uv.x + projectionMatrix[2][0] ) / projection
   // The black shadow light follows the sun in the scene, so it always has index 1.
   const perto = new T.DirectionalLight('#000', 1),
     sombras = criaSombras(F);
-  perto.castShadow = true;
+  perto.visible = perto.castShadow = SHADOWS;
   const rimLight = new T.DirectionalLight('#9fc0ff', 0.4);
   F.grupo.add(perto, perto.target, rimLight, rimLight.target);
 
@@ -441,26 +443,40 @@ void main() {
       }),
     );
   environmentScene.add(esfera);
+  const environmentCache = new Map();
   let pm = null,
-    env = null,
     environmentUpdatedAt = -Infinity,
     environmentHour = -9,
     environmentRain = 0,
     environmentClouds = -1,
     environmentDaylight = -1,
     environmentCoverage = -1;
-  const updateEnvironment = () => {
-    // In r188 fromScene reuses its source cubemap but allocates the blurred PMREM output.
-    pm ??= new T.PMREMGenerator(render);
-    const n = pm.fromScene(environmentScene, 0.02, 0.1, 50);
-    cena.environment = n.texture;
-    env?.dispose();
-    env = n;
+  const updateEnvironment = (hour, rain, clouds, daylight, coverage) => {
+    // Keep cache bins finer than the time and weather thresholds that trigger a capture.
+    const hourBin = Math.round(hour * 200);
+    const rainBin = Math.round(rain * 200);
+    const coverageBin = Math.round(coverage * 200);
+    const key = `${hourBin}:${rainBin}:${clouds}:${daylight}:${coverageBin}`;
+    let target = environmentCache.get(key);
+    if (target) {
+      environmentCache.delete(key);
+    } else {
+      // Three r188 clamps the face size to 256. The smooth sky needs no initial blur.
+      pm ??= new T.PMREMGenerator(render);
+      target = pm.fromScene(environmentScene, 0, 0.1, 50);
+    }
+    environmentCache.set(key, target);
+    cena.environment = target.texture;
+    if (environmentCache.size > ENVIRONMENT_CACHE_LIMIT) {
+      const oldest = environmentCache.keys().next().value;
+      environmentCache.get(oldest).dispose();
+      environmentCache.delete(oldest);
+    }
   };
   const clearEnvironment = () => {
     cena.environment = null;
-    env?.dispose();
-    env = null;
+    for (const target of environmentCache.values()) target.dispose();
+    environmentCache.clear();
   };
 
   const dir = new T.Vector3(),
@@ -589,7 +605,7 @@ void main() {
 
     const piso = D && J?.iluminacao;
     u.ceuPiso.value = piso?.textura || null;
-    const corners = F.q?.corners ?? 1;
+    const corners = SHADOWS ? (F.q?.corners ?? 1) : 0;
     u.ceuCantos.value = corners === 2 ? 0.28 : corners === 1 ? 0.14 : 0;
     if (piso) {
       u.ceuPisoUV.value.copy(piso.uv);
@@ -619,14 +635,18 @@ void main() {
       abs(environmentRain - F.chuva) > ENVIRONMENT_RAIN_SETTLED;
     const weatherChanged =
       abs(cob - environmentCoverage) > 0.08 || abs(rain - environmentRain) > 0.2 || rainSettled;
+    // Above 40 degrees and below -16 degrees the palette barely changes, so the running day cycle
+    // can wait longer. A stopped clock keeps the shorter step.
+    const paletteIsFlat = alt < -16 || alt > 40,
+      environmentStep = abs(alt) < 12 ? 0.08 : F.ciclo && !F.calmo && paletteIsFlat ? 0.3 : 0.2;
     if (
-      !env ||
+      !environmentCache.size ||
       clouds !== environmentClouds ||
       daylight !== environmentDaylight ||
-      abs(h - environmentHour) > (abs(alt) < 12 ? 0.08 : 0.2) ||
+      abs(h - environmentHour) > environmentStep ||
       (weatherChanged && now - environmentUpdatedAt >= ENVIRONMENT_WEATHER_INTERVAL_MS)
     ) {
-      updateEnvironment();
+      updateEnvironment(h, rain, clouds, daylight, cob);
       environmentUpdatedAt = now;
       environmentHour = h;
       environmentRain = rain;
@@ -641,9 +661,10 @@ void main() {
     nv.x += w.x * dt * 0.0035;
     nv.y += w.y * dt * 0.0035;
     nv.z = cob;
-    nv.w = clouds
-      ? (D ? 0.12 : 0.5) * (clouds === 2 ? 1.48 : 1) * (1 - night * 0.6) * (1 - rain * 0.7)
-      : 0;
+    nv.w =
+      SHADOWS && clouds
+        ? (D ? 0.12 : 0.5) * (clouds === 2 ? 1.48 : 1) * (1 - night * 0.6) * (1 - rain * 0.7)
+        : 0;
     u.ceuNuvemNivel.value = clouds;
     const e = cam.matrixWorld.elements,
       cai = e[9],
@@ -715,18 +736,16 @@ void main() {
       chave: `${!!J}|${D ? D.id + D.k : ''}|${!!S.bairro}`,
     });
   }
-  if (!F.mobileUi) {
-    render.domElement.addEventListener('webglcontextlost', () => {
-      if (!pm) return;
-      // Release the old context's resources before Three.js initializes the replacement state.
-      clearEnvironment();
-      pm.dispose();
-      pm = null;
-      // Keep the capture mesh and uniforms so Three.js can upload them again on demand.
-      esfera.material.dispose();
-      esfera.geometry.dispose();
-    });
-  }
+  render.domElement.addEventListener('webglcontextlost', () => {
+    if (!pm) return;
+    // Release the old context's resources before Three.js initializes the replacement state.
+    clearEnvironment();
+    pm.dispose();
+    pm = null;
+    // Keep the capture mesh and uniforms so Three.js can upload them again on demand.
+    esfera.material.dispose();
+    esfera.geometry.dispose();
+  });
   return {
     passo,
     sombras,
@@ -734,7 +753,7 @@ void main() {
       R0 = 0;
     },
     nivel(n) {
-      const nextQuality = n < 2 ? 0 : (F.q?.sombra ?? 2);
+      const nextQuality = !SHADOWS || n < 2 ? 0 : (F.q?.sombra ?? 2);
       sombras.nivel(nextQuality);
       if (level === n && q === nextQuality) return;
       level = n;

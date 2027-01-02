@@ -494,6 +494,18 @@ export function cria(F) {
     P = new T.Matrix4(),
     inv = new T.Matrix4(),
     Cp = new T.Vector4();
+  function renderCapture(scene, cam, height, sidePlanesOnly = false) {
+    const neighborhood = S.bairro?.g.visible ? S.bairro : null,
+      scenery = F.modulos.cenario;
+    try {
+      neighborhood?.updateCaptureRanges(cam, S.mundo, height, sidePlanesOnly);
+      scenery?.beginCapture?.(cam, height, sidePlanesOnly);
+      R.render(scene, cam);
+    } finally {
+      scenery?.endCapture?.();
+      neighborhood?.restoreViewRanges();
+    }
+  }
   function capture(scene, mode, orthographic, draw, player) {
     const renderTarget = R.getRenderTarget(),
       face = R.getActiveCubeFace(),
@@ -596,7 +608,8 @@ export function cria(F) {
     }
     capture(scene, mode, orthographic, () => {
       R.setRenderTarget(rawTarget);
-      R.render(scene, c);
+      // The oblique depth row changes the near and far planes. Use the cropped side planes.
+      renderCapture(scene, c, A, true);
       const U = M.uniforms,
         m = inv.multiplyMatrices(c.matrixWorld, c.projectionMatrixInverse).elements;
       U.uY.value.set(m[1], m[5], m[9], m[13]);
@@ -727,7 +740,7 @@ export function cria(F) {
       false,
       () => {
         R.setRenderTarget(target, face);
-        R.render(scene, c);
+        renderCapture(scene, c, target.height);
       },
       J.p?.g,
     );

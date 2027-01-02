@@ -14,6 +14,8 @@ import { BLOCK_FRAME, toLocalFrame, fromLocalFrame, floorViewBounds } from './co
 import { createFloorLoader } from './floor-loader.js';
 import { createFloorSession } from './floor-session.js';
 import { floorName, renderFloorPanel, renderFloorLabels } from './floor-panel.js';
+import { createLiteCity } from './lite-city.js';
+import { SHADOWS } from '../rendering/feature-flags.js';
 import { createWindowLighting } from '../rendering/lighting/window-lighting.js';
 import {
   roofPlane,
@@ -104,6 +106,7 @@ const STORAGE_KEY = 'editor-quarteirao-v1',
   ];
 const BLOCK_BUILDINGS = [...QUARTEIRAO.predios, ...QUARTEIRAO.baixos.filter((b) => b.id)];
 let neighborhoodModule = null; // Load the neighborhood module when the neighborhood opens.
+let neighborhoodBatches;
 const neighborhoodBuildings = () => (S?.bairro ? neighborhoodModule.torres() : []),
   findBuilding = (id) =>
     BLOCK_BUILDINGS.find((b) => b.id === id) ||
@@ -146,14 +149,17 @@ function setFrame(q, vira = true) {
 let S = null,
   api = null; // Scene state and the editor API.
 let floorLoader, floorSession;
+let liteCity;
 let mobileVisuals;
 
 export function enableMobileVisuals() {
   if (!api?.celular || !S?.jogo || !window.jogo)
     return Promise.reject(new Error('The mobile game session is not ready.'));
   mobileVisuals ??= import('../rendering/effects/registry.js')
-    .then(({ inicia }) =>
-      inicia({
+    .then(async ({ inicia }) => {
+      // Effects initialization reads the original terrain for procedural vegetation and water.
+      S.liteCity.setActive(false);
+      const fx = await inicia({
         S,
         // Effects use the central block's bounds even when the neighborhood supplies the ground.
         Q: QUARTEIRAO,
@@ -162,9 +168,12 @@ export function enableMobileVisuals() {
         sombra: invalidateShadows,
         PISO,
         mobileUi: api.celular,
-      }),
-    )
+      });
+      S.liteCity.setActive(!fx.nivel);
+      return fx;
+    })
     .catch((error) => {
+      S.liteCity.setActive(true);
       mobileVisuals = undefined;
       throw error;
     });
@@ -204,16 +213,16 @@ const saveSettings = () => {
 function mountScene() {
   const mobile = api.celular,
     canvas = $('qcena'),
-    render = new T.WebGLRenderer({ canvas, antialias: true }),
+    render = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' }),
     cena = new T.Scene(),
     cam = new T.OrthographicCamera(-1, 1, 1, -1, 1, 2600);
   cena.background = new T.Color('#bcd9e2');
-  render.shadowMap.enabled = true;
+  render.shadowMap.enabled = SHADOWS;
   render.shadowMap.autoUpdate = false;
   render.shadowMap.type = T.PCFShadowMap;
   const ceu = new T.HemisphereLight('#f7fbff', '#d2c8b8', 2.45),
     sol = new T.DirectionalLight('#fff1da', 2.35);
-  sol.castShadow = true;
+  sol.castShadow = SHADOWS;
   sol.shadow.mapSize.setScalar(mobile ? 2048 : 4096);
   sol.shadow.bias = -0.0006;
   sol.shadow.normalBias = 0.12;
@@ -247,7 +256,16 @@ function mountScene() {
     pan: new T.Vector2(),
     sel: null,
     sujo: true,
+    ritmoLimitado: false,
   };
+  if (mobile) {
+    liteCity = createLiteCity(
+      S,
+      (active) => neighborhoodBatches?.setNeighborhoodLiteMaterials(S.bairro, active),
+      invalidateShadows,
+    );
+    S.liteCity = { setActive: liteCity.setActive };
+  }
   S.windowLighting = createWindowLighting(S);
   const getEditor = () => api;
   floorLoader = createFloorLoader({
@@ -309,6 +327,7 @@ function mountScene() {
       });
 }
 const disposeGroup = (g) => {
+  liteCity?.remove(g);
   g.removeFromParent();
   const l = [];
   g.traverse((o) => {
@@ -330,7 +349,10 @@ function rebuildBuilding(id) {
   S.predios.set(id, g);
   S.mundo.add(g);
   invalidateShadows();
-  if (!S.refazendo) S.fx?.refez?.();
+  if (!S.refazendo) {
+    liteCity?.refresh();
+    S.fx?.refez?.();
+  }
 }
 function rebuildWorld() {
   S.refazendo = true;
@@ -342,6 +364,7 @@ function rebuildWorld() {
   S.fixos.forEach((g) => S.mundo.add(g));
   for (const b of [...BLOCK_BUILDINGS, ...neighborhoodBuildings()]) rebuildBuilding(b.id);
   S.refazendo = false;
+  liteCity?.refresh();
   S.fx?.refez?.();
   updateLabels();
 }
@@ -362,6 +385,7 @@ export async function mudaBairro(v) {
     selectBuilding(null);
     if (v) {
       neighborhoodModule ||= await import('./neighborhood.js');
+      if (liteCity) neighborhoodBatches ||= await import('./neighborhood/geometry-batches.js');
       await neighborhoodModule.carrega();
       await new Promise((f) => setTimeout(f, 30));
     }
@@ -537,6 +561,11 @@ function updateSunlight() {
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const gameFrameWaits = new Set();
 const logicalRenderSize = new T.Vector2();
+const idleFrameInterval = 1000 / 60;
+let previousTick = 0;
+let fastTicks = 0;
+let nextIdleFrame = 0;
+let skippedTick = false;
 
 // Only regular frames from this session count. Resolve on the next animation tick
 // so the browser has a paint opportunity after the second submission.
@@ -571,8 +600,42 @@ export async function waitForGameFrames({ signal } = {}) {
   });
 }
 
+function viewIsMoving() {
+  if (S.sujo || S.mudando || startingGame) return true;
+  if (!S.jogo) return S.az !== Math.PI / 4 + (S.quarto * Math.PI) / 2;
+  const game = window.jogo;
+  if (!game) return true;
+  const { vista, teclas, mov, alvoCam, pos } = game;
+  const turning = vista
+    ? Math.abs(vista.az - vista.destino) > 0.004 || Math.abs(vista.el - vista.inclina) > 0.004
+    : S.az !== Math.PI / 4 + (S.quarto * Math.PI) / 2;
+  const floor = S.dentro;
+  return (
+    turning ||
+    teclas.has('w') ||
+    teclas.has('a') ||
+    teclas.has('s') ||
+    teclas.has('d') ||
+    game.guia ||
+    game.rota ||
+    game.preso ||
+    game.viajando ||
+    game.tarefa ||
+    game.desliza ||
+    game.vel > 0.025 ||
+    mov.lengthSq() > 0.025 ** 2 ||
+    Math.abs(alvoCam.x - pos.x) > 0.005 ||
+    Math.abs(alvoCam.z - pos.z) > 0.005 ||
+    (floor && (!floor.aberto || floor.aberto !== floor.pisos.get(floor.k)))
+  );
+}
+
 function renderFrame(agora) {
   if (document.hidden || S.render.getContext().isContextLost()) return;
+  const interval = agora - previousTick;
+  previousTick = agora;
+  // Require several faster animation ticks and leave room for 60 Hz timestamp jitter.
+  fastTicks = interval > 0 && interval < idleFrameInterval - 1.5 ? Math.min(4, fastTicks + 1) : 0;
   for (const waiter of gameFrameWaits) {
     if (waiter.jogo !== S.jogo) {
       waiter.finish(new DOMException('The game session ended.', 'AbortError'));
@@ -582,6 +645,23 @@ function renderFrame(agora) {
       S.sujo = true;
     }
   }
+  const limit = fastTicks === 4 && !gameFrameWaits.size && !viewIsMoving();
+  S.ritmoLimitado = limit || skippedTick;
+  if (limit) {
+    if (agora + 0.5 < nextIdleFrame) {
+      skippedTick = true;
+      api.celular?.sampleResolution?.(agora, S.ritmoLimitado);
+      return;
+    }
+    // Carry fractional refresh intervals, e.g. when the display runs at 90 Hz.
+    nextIdleFrame =
+      (nextIdleFrame && agora - nextIdleFrame < idleFrameInterval ? nextIdleFrame : agora) +
+      idleFrameInterval;
+  } else {
+    nextIdleFrame = 0;
+  }
+  // The game and effects keep their previous submitted tick and will consume the full interval.
+  skippedTick = false;
   try {
     if (!desktopGameStart?.signal.aborted && (!api.celular || S.jogo)) drawFrame(agora);
   } catch (error) {
@@ -589,7 +669,7 @@ function renderFrame(agora) {
     desktopGameStart?.abort(error);
     for (const waiter of gameFrameWaits) waiter.finish(error);
   }
-  api.celular?.sampleResolution?.(agora);
+  api.celular?.sampleResolution?.(agora, S.ritmoLimitado);
 }
 
 function drawFrame(agora) {
@@ -1343,6 +1423,7 @@ export async function glb() {
   g.name = S.bairro ? 'bairro' : 'quarteirao';
   for (const x of [...S.fixos, ...(S.bairro ? [S.bairro.g] : []), ...S.predios.values()]) {
     const c = x.clone();
+    for (const child of [...c.children]) if (child.userData.liteCity) child.removeFromParent();
     c.visible = true;
     g.add(c);
     if (!S.bairro || S.fixos.includes(x))
@@ -1394,7 +1475,7 @@ export const estado = () => ({
   triangulos: Math.round(
     [...S.fixos, ...S.predios.values()].reduce((t, g) => {
       g.traverse((o) => {
-        if (o.isMesh) t += o.geometry.attributes.position.count / 3;
+        if (o.isMesh && !o.userData.liteCity) t += o.geometry.attributes.position.count / 3;
       });
       return t;
     }, 0),

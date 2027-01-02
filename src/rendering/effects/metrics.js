@@ -9,15 +9,29 @@ export function createFrameMetrics(F, gl) {
   const frameTimes = [];
   let extension,
     query,
+    queryStart = 0,
+    queryForDisplay = false,
+    queryForAuto = false,
     frameStart,
     previousFrame = 0,
     cpuTime = 0,
     cpuSamples = 0;
   let gpuTime = 0,
     gpuSamples = 0,
+    adaptiveGpuTime = 0,
+    adaptiveGpuSamples = 0,
+    pollAfter = 0,
+    sampleAfter = 0,
     rendered,
     monitoring = false,
     contextLost = false;
+
+  function takeAdaptiveGpuTime() {
+    const average = adaptiveGpuSamples >= 2 ? adaptiveGpuTime / adaptiveGpuSamples : 0;
+    adaptiveGpuTime = adaptiveGpuSamples = 0;
+    queryForAuto = false;
+    return average;
+  }
 
   function resetSamples() {
     if (query && !contextLost && !gl.isContextLost()) gl.deleteQuery(query);
@@ -25,6 +39,8 @@ export function createFrameMetrics(F, gl) {
     rendered = false;
     frameTimes.length = 0;
     previousFrame = cpuTime = cpuSamples = gpuTime = gpuSamples = 0;
+    sampleAfter = pollAfter = 0;
+    takeAdaptiveGpuTime();
   }
 
   function onVisibilityChange() {
@@ -53,10 +69,11 @@ export function createFrameMetrics(F, gl) {
     canvas.removeEventListener('webglcontextrestored', onContextRestored);
   }
 
-  // Poll completed GPU queries without waiting for the driver.
+  const autoMeasuring = () => F.predef && F.nivel > 0 && F.q.auto && !F.S.ritmoLimitado;
+
+  // Read results only after the driver marks them available. The hidden panel uses a sparse cadence.
   F.medeInicio = () => {
-    if (element.hidden || document.hidden) return;
-    // The live frame loop starts measuring only after the visual panel is installed.
+    if (document.hidden || (element.hidden && !autoMeasuring() && !query)) return;
     if (!monitoring) {
       monitoring = true;
       contextLost = gl.isContextLost();
@@ -66,15 +83,31 @@ export function createFrameMetrics(F, gl) {
     }
     if (contextLost) return;
     if (extension === undefined) extension = gl.getExtension('EXT_disjoint_timer_query_webgl2');
-    if (query && gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) {
-      if (!gl.getParameter(extension.GPU_DISJOINT_EXT)) {
-        gpuTime += gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6;
-        gpuSamples++;
+    if (element.hidden && !extension) return;
+    const now = performance.now();
+    if (query && now >= pollAfter) {
+      pollAfter = now + (element.hidden ? 64 : 0);
+      const available = gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE);
+      if (available) {
+        if (gl.getParameter(extension.GPU_DISJOINT_EXT)) takeAdaptiveGpuTime();
+        else if (queryForDisplay || queryForAuto) {
+          const elapsed = gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6;
+          if (queryForDisplay) {
+            gpuTime += elapsed;
+            gpuSamples++;
+          }
+          if (queryForAuto && autoMeasuring() && elapsed > 0) {
+            adaptiveGpuTime += elapsed;
+            adaptiveGpuSamples++;
+          }
+        }
       }
-      gl.deleteQuery(query);
-      query = null;
+      if (available || now - queryStart > 2000) {
+        gl.deleteQuery(query);
+        query = null;
+      }
     }
-    frameStart = performance.now();
+    frameStart = element.hidden ? now : performance.now();
     rendered = false;
   };
 
@@ -90,10 +123,18 @@ export function createFrameMetrics(F, gl) {
     if (contextLost) return false;
     renderedFrames++;
     rendered = true;
-    if (element.hidden || !extension || query || cpuSamples % 6 !== 0) return false;
+    if (!extension || query) return false;
+    const display = !element.hidden && cpuSamples % 6 === 0;
+    const automatic = autoMeasuring();
+    if (!display && (!automatic || frameStart < sampleAfter)) return false;
     query = gl.createQuery();
-    if (query) gl.beginQuery(extension.TIME_ELAPSED_EXT, query);
-    return Boolean(query);
+    if (!query) return false;
+    queryStart = frameStart;
+    queryForDisplay = !element.hidden;
+    queryForAuto = automatic;
+    sampleAfter = frameStart + 250;
+    gl.beginQuery(extension.TIME_ELAPSED_EXT, query);
+    return true;
   }
 
   function endRender(measuring) {
@@ -135,12 +176,16 @@ export function createFrameMetrics(F, gl) {
       if (renderedFrames < frameTicks / 2) element.textContent = 'Parado';
       else {
         const frameDuration = (elapsed / renderedFrames).toFixed(1).replace('.', ',');
-        element.textContent = `${F.fps} FPS · ${frameDuration} ms · ${Math.round(F.escala * 100)}% · ${sampleDetails(now)}`;
+        const scale =
+          F.mobileUi && !F.nivel
+            ? F.S.render.getPixelRatio() / Math.min(2, window.devicePixelRatio || 1)
+            : F.escala;
+        element.textContent = `${F.fps} FPS · ${frameDuration} ms · ${Math.round(scale * 100)}% · ${sampleDetails(now)}`;
       }
     }
     windowStart = now;
     frameTicks = renderedFrames = 0;
   }
 
-  return { element, clearSamples, beginRender, endRender, tick };
+  return { element, clearSamples, beginRender, endRender, tick, takeAdaptiveGpuTime };
 }

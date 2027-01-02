@@ -15,7 +15,7 @@ const effectPaths = {
 // (in seconds), refez() for scene changes, nivel(n) for quality changes, and
 // evento(name, data) for events sent by F.emite. Only pos.js implements desenha().
 //
-// F.q is a stable object shared across effects. F.nivel is 0 when off, 1 when all
+// F.q is a stable object holding the requested settings. F.nivel is 0 when off, 1 when all
 // options are at minimum, and 2 otherwise. nivel(n) runs on every quality change,
 // even when n is unchanged. With pos disabled, rendering bypasses pos.js.
 // Reflection levels: 0 is off, 1 adds the pool and environment reflections, and
@@ -55,6 +55,9 @@ const effectOrder = [
   'pos',
 ];
 const recompileOptions = qualityOptions.slice(0, 4);
+const slowFrameMs = 20;
+const fastFrameMs = 18;
+const reductionLevel = { reflections: 1, msaa: 2, gtao: 3, ao: 4 };
 const byId = (id) => document.getElementById(id);
 const v3 = (x, y, z) => ({ value: new T.Vector3(x, y, z) }),
   color = (value) => ({ value: new T.Color(value) });
@@ -111,6 +114,22 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
       for (const [k, m] of Object.entries(F.modulos)) callEffect(k, m, 'evento', nome, d);
     },
   };
+  // Only reflections and post-processing consume the temporary overrides.
+  let reduction = 0;
+  const renderQuality = Object.create(F.q, {
+    reflexos: {
+      get: () =>
+        reduction >= reductionLevel.reflections && canReduceReflections() ? 0 : F.q.reflexos,
+    },
+    aa: { get: () => (reduction >= reductionLevel.msaa && canReduceMsaa() ? 1 : F.q.aa) },
+    gtao: {
+      get() {
+        if (reduction >= reductionLevel.ao) return 0;
+        return reduction === reductionLevel.gtao ? Math.min(F.q.gtao, 1) : F.q.gtao;
+      },
+    },
+  });
+  const reflectionContext = Object.assign(Object.create(F), { q: renderQuality });
   function callEffect(name, effect, method, ...args) {
     if (!effect[method] || effect.quebrou) return;
     try {
@@ -204,7 +223,9 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
       }
       if (result.value) {
         try {
-          F.modulos[name] = result.value.cria(F) || {};
+          const context = name === 'reflexos' ? reflectionContext : F;
+          const { cria } = result.value;
+          F.modulos[name] = (name === 'pos' ? cria(F, renderQuality) : cria(context)) || {};
         } catch (error) {
           console.error('efeito ' + name, error);
         }
@@ -217,7 +238,10 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
   const baseDpr = mobileUi?.resolucao ?? 2;
   if (standalone)
     F.pixelRatio = (native) => {
-      if (!F.nivel) return Math.min(baseDpr, native);
+      if (!F.nivel) {
+        const limit = F.q.auto ? (mobileUi.resolucao ?? baseDpr) : baseDpr;
+        return Math.min(limit, native);
+      }
       const limit = F.movel || F.q.auto ? Math.min(2, native) : native;
       return limit * F.escala;
     };
@@ -252,6 +276,7 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
       previous.nivel !== level ||
       recompileOptions.some((key) => previous[key] !== quality[key]);
     F.escala = quality.resolucao;
+    resetAdaptiveQuality();
     F.u.uNivel.value = level;
     F.grupo.visible = level > 0;
     S.render.toneMapping = level && useDirectRender() ? T.NeutralToneMapping : T.NoToneMapping;
@@ -269,11 +294,11 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
       });
       needsWarmup = true;
     }
-    resetSampling();
     restartSampling(2000);
     sombra();
     panel.updateWeather();
     panel.updateQuality();
+    panel.updateAutomaticStatus(renderQuality);
   };
   F.poeNivel = (level) => F.poeQualidade(legacyPresets[level]);
   const useDirectRender = () =>
@@ -287,110 +312,207 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
     shadow.mapSize.copy(baseShadowSize);
   }
 
-  // Adaptive resolution uses the median frame interval over one second. Keep the current scale between 18 and 22 ms.
-  // Lower the scale after two slow windows and raise it after several fast ones. Double the delay if a raise makes frames slower.
-  // Restore sharpness and back off if the lowest scale fails to improve performance.
-  const sampleWindow = [];
-  let windowStart = 0,
+  // Averaging catches dropped refreshes that can leave the median at 16.7 ms.
+  const metrics = createFrameMetrics(F, gl);
+  const featureCosts = [];
+  const retryAt = { resolution: 0, effects: 0, raise: 0 };
+  const retryDelay = { resolution: 180000, effects: 180000, raise: 15000 };
+  let sampledMs = 0,
+    samples = 0,
     sampleAfter = 0,
-    slowWindows,
-    fastWindows,
-    windowsToRaise,
-    lastRaise;
-  let downscaleTrial,
-    downscaleLockedUntil,
-    lockDuration,
+    slowWindows = 0,
+    fastWindows = 0,
+    lastRaise = -Infinity,
+    trial = null,
     stalls = 0,
-    lastView = [];
+    samplingPaused = false,
+    lastGame,
+    lastBuilding,
+    lastFloor,
+    lastCamera;
 
-  function restartSampling(ms = 0) {
-    sampleWindow.length = 0;
-    windowStart = 0;
-    sampleAfter = Math.max(sampleAfter, performance.now() + ms);
+  function restartSampling(ms, now = performance.now()) {
+    sampledMs = samples = slowWindows = fastWindows = 0;
+    metrics.takeAdaptiveGpuTime();
+    sampleAfter = Math.max(sampleAfter, now + ms);
   }
 
-  function resetSampling() {
-    slowWindows = fastWindows = downscaleLockedUntil = 0;
-    windowsToRaise = 4;
-    lastRaise = -1e9;
-    downscaleTrial = null;
-    lockDuration = 180000;
+  function nextReduction() {
+    if (useDirectRender()) return 0;
+    const { reflections, msaa, gtao, ao } = reductionLevel;
+    if (reduction < reflections && canReduceReflections()) return reflections;
+    if (reduction < msaa && canReduceMsaa()) return msaa;
+    if (F.ajustes.ao <= 0) return 0;
+    if (reduction < gtao && F.q.gtao === 2) return gtao;
+    if (reduction < ao && F.q.gtao > 0) return ao;
+    return 0;
   }
-  resetSampling();
 
-  function setRenderScale(scale, now) {
+  function canReduceReflections() {
+    const { reflexos, cityReflection, waterMirror } = F.q;
+    const effect = F.modulos.reflexos;
+    return (
+      effect?.nivel &&
+      !effect.quebrou &&
+      reflexos &&
+      (reflexos > 1 || cityReflection || waterMirror)
+    );
+  }
+
+  function canReduceMsaa() {
+    return F.q.aa === 2 && !F.movel && F.modulos.pos?.msaaAvailable;
+  }
+
+  function resetAdaptiveQuality() {
+    trial = null;
+    reduction = featureCosts.length = 0;
+    lastRaise = -Infinity;
+    retryAt.resolution = retryAt.effects = retryAt.raise = stalls = 0;
+    retryDelay.resolution = retryDelay.effects = 180000;
+    retryDelay.raise = 15000;
+  }
+
+  function setAdaptiveQuality(scale, detail, now) {
     F.escala = scale;
-    slowWindows = fastWindows = 0;
-    sampleAfter = now + 1500;
+    if (detail !== reduction) {
+      const { reflexos, aa } = renderQuality;
+      reduction = detail;
+      if (renderQuality.reflexos !== reflexos)
+        callEffect('reflexos', F.modulos.reflexos, 'nivel', F.nivel);
+      if (renderQuality.aa !== aa) callEffect('pos', F.modulos.pos, 'nivel', F.nivel);
+    }
+    panel.updateAutomaticStatus(renderQuality);
+    restartSampling(1500, now);
+  }
+
+  function backOff(kind, now) {
+    retryAt[kind] = now + retryDelay[kind];
+    retryDelay[kind] = Math.min(600000, retryDelay[kind] * 2);
+  }
+
+  function finishTrial(frameMs, gpuMs, now) {
+    const { kind, scale, detail, frame, gpu } = trial;
+    if (kind === 'raise') {
+      if (frameMs > slowFrameMs) {
+        setAdaptiveQuality(scale, detail, now);
+        backOff(kind, now);
+      } else lastRaise = now;
+    } else if (frameMs <= slowFrameMs || frameMs <= frame * 0.92) {
+      if (kind === 'effects') {
+        featureCosts[reduction] = {
+          previous: detail,
+          frame: Math.max(0, frame - frameMs),
+          gpu: gpu && gpuMs ? Math.max(0, gpu - gpuMs) : null,
+        };
+      }
+    } else {
+      // Small effect savings can add up. Compare the sequence to its original baseline.
+      const next = kind === 'effects' ? nextReduction() : 0;
+      if (next) {
+        setAdaptiveQuality(scale, next, now);
+        return;
+      }
+      setAdaptiveQuality(scale, detail, now);
+      backOff(kind, now);
+    }
+    trial = null;
   }
 
   function adaptResolution(ms, now) {
-    const maxScale = F.q.resolucao;
-    const minScale = Math.round(Math.max(0.35, maxScale * 0.55) * 20) / 20;
     if (!F.q.auto) {
-      F.escala = maxScale;
+      if (reduction || F.escala !== F.q.resolucao) {
+        trial = null;
+        setAdaptiveQuality(F.q.resolucao, 0, now);
+      }
+      return;
+    }
+    const paused = Boolean(document.hidden || S.ritmoLimitado || renderHold);
+    if (paused || samplingPaused) {
+      if (paused !== samplingPaused) restartSampling(1000, now);
+      samplingPaused = paused;
       return;
     }
     const inside = S.dentro;
-    const view = [S.jogo, inside?.id, inside?.k, S.cam];
-    if (view.some((value, index) => value !== lastView[index])) {
-      lastView = view;
-      resetSampling();
-      return restartSampling(2000);
+    if (
+      S.jogo !== lastGame ||
+      inside?.id !== lastBuilding ||
+      inside?.k !== lastFloor ||
+      S.cam !== lastCamera
+    ) {
+      lastGame = S.jogo;
+      lastBuilding = inside?.id;
+      lastFloor = inside?.k;
+      lastCamera = S.cam;
+      stalls = 0;
+      if (trial) {
+        setAdaptiveQuality(trial.scale, trial.detail, now);
+        trial = null;
+      }
+      return restartSampling(2000, now);
     }
-    if (document.hidden) return restartSampling(1000);
 
-    // Ignore isolated loading stalls. Six consecutive stalls indicate a sustained slowdown.
+    // Isolated loading stalls do not describe the steady rendering cost.
     if (ms > 250) {
-      if (++stalls < 6) return restartSampling(1000);
+      if (++stalls < 6) return restartSampling(1000, now);
     } else stalls = 0;
-    if (now < sampleAfter) return;
-    windowStart ||= now;
-    sampleWindow.push(ms);
-    if (now - windowStart < 1000 || sampleWindow.length < 8) return;
+    if (now < sampleAfter || ms <= 0) return;
+    if (!samples) metrics.takeAdaptiveGpuTime();
+    sampledMs += ms;
+    if (++samples < 8 || sampledMs < 1000) return;
+    const frame = sampledMs / samples;
+    const gpu = metrics.takeAdaptiveGpuTime();
+    sampledMs = samples = 0;
+    if (trial) return finishTrial(frame, gpu, now);
 
-    const median = sampleWindow.sort((a, b) => a - b)[sampleWindow.length >> 1];
-    sampleWindow.length = 0;
-    windowStart = now;
-    if (median > 22) {
+    const scale = F.escala;
+    const maxScale = F.q.resolucao;
+    const minScale = Math.round(Math.max(0.35, maxScale * 0.55) * 20) / 20;
+    if (frame > slowFrameMs) {
       fastWindows = 0;
-      if (++slowWindows < 2 || now < downscaleLockedUntil) return;
-      if (now - lastRaise < 8000) {
-        windowsToRaise = Math.min(60, windowsToRaise * 2);
-        lastRaise = -1e9;
-      }
-      if (F.escala > minScale) {
-        downscaleTrial ||= { scale: F.escala, median };
+      if (++slowWindows < 2) return;
+      // A short GPU interval amid missed refreshes points away from a pixel bottleneck.
+      if (scale > minScale && now >= retryAt.resolution && (!gpu || gpu >= 14)) {
         const target = Math.min(
-          F.escala - 0.05,
-          Math.max(F.escala - 0.2, F.escala * Math.sqrt(18 / median)),
+          scale - 0.1,
+          Math.max(scale - 0.2, scale * Math.sqrt(fastFrameMs / frame)),
         );
-        setRenderScale(Math.max(minScale, Math.round(target * 20) / 20), now);
-      } else if (downscaleTrial) {
-        if (median > downscaleTrial.median * 0.9) {
-          setRenderScale(downscaleTrial.scale, now);
-          downscaleLockedUntil = now + lockDuration;
-          lockDuration = Math.min(600000, lockDuration * 2);
+        trial = { kind: 'resolution', scale, detail: reduction, frame, gpu };
+        setAdaptiveQuality(Math.max(minScale, Math.round(target * 20) / 20), reduction, now);
+      } else if (now >= retryAt.effects) {
+        const next = nextReduction();
+        if (next) {
+          trial = { kind: 'effects', scale, detail: reduction, frame, gpu };
+          setAdaptiveQuality(scale, next, now);
         }
-        downscaleTrial = null;
       }
-    } else {
-      slowWindows = 0;
-      downscaleTrial = null;
-      if (median >= 18) fastWindows = 0;
-      else if (F.escala < maxScale && ++fastWindows >= windowsToRaise) {
-        if (lastRaise > 0) windowsToRaise = Math.max(4, windowsToRaise / 2);
-        lastRaise = now;
-        setRenderScale(Math.min(maxScale, Math.round((F.escala + 0.05) * 20) / 20), now);
+      if (trial && now - lastRaise < 8000) {
+        backOff('raise', now);
+        lastRaise = -Infinity;
       }
+      return;
     }
+
+    slowWindows = 0;
+    if (frame >= fastFrameMs) {
+      fastWindows = 0;
+      return;
+    }
+    if ((!reduction && scale >= maxScale) || ++fastWindows < 4 || now < retryAt.raise) return;
+    const effects = featureCosts[reduction];
+    const nextScale = reduction ? scale : Math.min(maxScale, (Math.round(scale * 20) + 1) / 20);
+    const areaIncrease = (nextScale / scale) ** 2 - 1;
+    const predicted = gpu
+      ? gpu + (effects ? (effects.gpu ?? 2) : gpu * areaIncrease)
+      : frame + (effects ? Math.min(3, effects.frame) : frame * areaIncrease * 0.5);
+    if (predicted >= (gpu ? fastFrameMs : slowFrameMs)) return;
+    trial = { kind: 'raise', scale, detail: reduction, frame, gpu };
+    setAdaptiveQuality(nextScale, effects?.previous ?? 0, now);
   }
   const onVisibilityChange = () => {
     previousFrame = 0;
     restartSampling(1000);
   };
   if (!standalone) document.addEventListener('visibilitychange', onVisibilityChange);
-  const metrics = createFrameMetrics(F, gl);
 
   // The game button jumps to dusk or late afternoon.
   F.noite = (enabled) => {
@@ -678,6 +800,11 @@ export async function inicia({ S, Q, materiais, anoitece, sombra, PISO, mobileUi
   };
 
   const refreshMobileQuality = () => {
+    const restoreReflections = renderQuality.reflexos !== F.q.reflexos;
+    if (trial) F.escala = trial.scale;
+    resetAdaptiveQuality();
+    if (restoreReflections) callEffect('reflexos', F.modulos.reflexos, 'nivel', F.nivel);
+    panel.updateAutomaticStatus(renderQuality);
     // Only sky and post-processing recreate targets for the mobile option.
     for (const key of ['ceu', 'pos']) {
       if (F.modulos[key]) callEffect(key, F.modulos[key], 'nivel', F.nivel);

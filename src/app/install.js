@@ -36,7 +36,10 @@ if ('serviceWorker' in navigator && !isLocal)
           ...new Set([
             location.origin + location.pathname,
             ...[...document.scripts].map((script) => script.src).filter(Boolean),
-            ...performance.getEntriesByType('resource').map((entry) => entry.name),
+            ...performance
+              .getEntriesByType('resource')
+              .filter((entry) => !(entry.responseStatus >= 400))
+              .map((entry) => entry.name),
           ]),
         ],
       });

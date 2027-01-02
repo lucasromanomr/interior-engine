@@ -48,7 +48,7 @@ const MATERIAL_FAMILIES = [
 const EXCLUDED_COLORS = /^#(4db4cf|66c6dc|9db3a5|4f7d47|639256)|\/vidro/; // Pools, screens, and hedges are handled by other modules.
 
 // Tileable noise stores fine grain in R, blotches in G, and the grain normal in BA. Mipmaps average out detail at a distance.
-function buildNoiseTexture(n = 256) {
+function buildNoiseTexture(anisotropy, n = 256) {
   let s = 7;
   const random = () => (
     (s = (Math.imul(s ^ (s >>> 15), 2246822519) + 0x6d2b79f5) | 0),
@@ -105,7 +105,7 @@ function buildNoiseTexture(n = 256) {
   t.magFilter = T.LinearFilter;
   t.minFilter = T.LinearMipmapLinearFilter;
   t.generateMipmaps = true;
-  t.anisotropy = 8;
+  t.anisotropy = anisotropy;
   t.needsUpdate = true;
   return t;
 }
@@ -162,6 +162,9 @@ const PARS = `
 uniform sampler2D uRuido; uniform float uTempo, uNoite, uChuva, uMolhado; uniform vec3 uCeuCor, uNevoaCor;
 uniform float uSurfaceRelief, uStainedGlass;
 varying vec4 vQ; varying vec3 vMp, vMn;
+#if FAM==1
+uniform bool uSidewalkSeams;
+#endif
 #if FAM==6
 vec3 mLeadCoverage(vec3 distanceToLead, vec3 footprint){
   const float width=.019;
@@ -188,7 +191,24 @@ const MATERIAL_FRAGMENT_BODY = `
   vec3 N=normalize(vMn), V=isOrthographic?-vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2]):normalize(vMp-cameraPosition);
   bool deitado=abs(N.y)>.7; vec3 eT=deitado&&FAM!=3?vec3(1.,0.,0.):normalize(cross(vec3(0.,1.,0.),N)+vec3(1e-5,0.,0.)), eB=cross(N,eT);
   vec2 p=vec2(dot(vMp,eT),dot(vMp,eB)), nt=vec2(0.); float px=length(fwidth(vMp))*.7, perto=1.-smoothstep(.02,.1,px), nv=clamp(-dot(N,V),0.,1.);
-  vec4 fino=texture2D(uRuido,p*.6), macro=texture2D(uRuido,p*.037+vec2(.31,.17)); vec3 c=diffuseColor.rgb; float rug=.88, met=0., poro=.34, m=macro.g-.5, g=fino.r-.5;
+  // Differentiate the projected coordinates before branching on surface detail.
+  vec2 pDx=dFdx(p), pDy=dFdy(p);
+  vec3 c=diffuseColor.rgb; float rug=.88, met=0., poro=.34;
+#if FAM!=6&&FAM!=9
+  vec4 fino=texture2D(uRuido,p*.6), macro=texture2D(uRuido,p*.037+vec2(.31,.17));
+  float m=macro.g-.5, g=fino.r-.5;
+#endif
+#if FAM!=6&&FAM!=7&&FAM!=8&&FAM!=9
+  bool useRelief=uSurfaceRelief>=.5;
+#if NIV<1
+#if FAM==1||FAM==2||FAM==11
+  // Wet ground uses the slope for reflections even when the base normal is flat.
+  useRelief=useRelief&&(uSurfaceRelief>=1.5||uMolhado>.001);
+#else
+  useRelief=uSurfaceRelief>=1.5;
+#endif
+#endif
+#endif
   bool quad=vQ.w>0.; float emPe=1.-abs(N.y), chao=vMp.y-.15;
 #if FAM==6
   // Fake room interiors: trace the view ray through the pane into a wall, floor, ceiling, piece of furniture, or curtain.
@@ -245,6 +265,7 @@ const MATERIAL_FRAGMENT_BODY = `
     vec3 pigment=tone<.24?vec3(.64,.33,.10):tone<.48?vec3(.10,.38,.32):tone<.66?vec3(.13,.27,.51):vec3(.53,.53,.40);
     float tint=(strongGlass?.88:.44)*fade*(1.-fr);
     float leadWeight=(lead*fade)*(strongGlass?.93:.58);
+    float g=textureGrad(uRuido,p*.6,pDx*.6,pDy*.6).r-.5;
     c=mix(mix(c,pigment*(.62+.45*g),tint),vec3(.06,.055,.05),leadWeight);
     totalEmissiveRadiance*=mix(mix(vec3(1.),sqrt(pigment)*1.45,tint),vec3(.28),leadWeight);
     rug=mix(rug,.48,leadWeight);
@@ -252,55 +273,83 @@ const MATERIAL_FRAGMENT_BODY = `
 #elif FAM==9
   float fr=min(.55,.09+.8*pow(1.-nv,3.)); vec3 r=reflect(V,N); totalEmissiveRadiance+=mVolta(r,mCeu(r),1.2)*fr; c*=1.-fr*.5; rug=.12; poro=0.;
 #elif FAM==8
-  float fr=.045+.75*pow(1.-nv,4.); c*=1.+m*.06; c=mix(c,vec3(.23,.2,.17),smoothstep(.55,.0,vMp.y-.2+g*.3)*.3); vec3 r=reflect(V,N); totalEmissiveRadiance+=mVolta(r,mCeu(r),2.5)*fr; rug=.3+g*.1; met=.12; poro=.08; nt=(fino.ba-.5)*.03;
+  float fr=.045+.75*pow(1.-nv,4.); c*=1.+m*.06; c=mix(c,vec3(.23,.2,.17),smoothstep(.55,.0,vMp.y-.2+g*.3)*.3); vec3 r=reflect(V,N); totalEmissiveRadiance+=mVolta(r,mCeu(r),2.5)*fr; rug=.3+g*.1; met=.12; poro=.08;
+#if NIV>=1
+  nt=(fino.ba-.5)*.03;
+#endif
 #elif FAM==3
   // Barrel tiles run along the eaves, with staggered courses up the roof slope.
-  float longe=1.-smoothstep(.04,.16,px), x=vQ.x/.26, y=vQ.y/.42, fi=floor(y), fy=fract(y), ang=(x)*6.28318; vec2 cel=vec2(floor(x),fi);
-  c*=1.+longe*(.17*sin(ang)-.05+(mh(cel)-.5)*.26-.3*smoothstep(.86,1.,fy)); c*=1.+m*.4+g*.2; c=mix(c,vec3(.12,.11,.08),smoothstep(.56,.8,macro.g+g*.25)*.32);
-  nt=vec2(-cos(ang)*.5,(fy-.5)*-.22)*longe+(fino.ba-.5)*.3; rug=.8;
+  float longe=1.-smoothstep(.04,.16,px);
+  if(longe>0.){
+    float x=vQ.x/.26, y=vQ.y/.42, fy=fract(y), ang=x*6.28318;
+    vec2 cel=floor(vec2(x,y));
+    c*=1.+longe*(.17*sin(ang)-.05+(mh(cel)-.5)*.26-.3*smoothstep(.86,1.,fy));
+    if(useRelief) nt=vec2(-cos(ang)*.5,(fy-.5)*-.22)*longe;
+  }
+  c*=1.+m*.4+g*.2; c=mix(c,vec3(.12,.11,.08),smoothstep(.56,.8,macro.g+g*.25)*.32);
+  if(useRelief) nt+=(fino.ba-.5)*.3;
+  rug=.8;
 #elif FAM==2||FAM==11
-  float grao=texture2D(uRuido,p*2.3).r-.5; c*=1.+m*.3+g*.16+grao*.34*perto; nt=(texture2D(uRuido,p*2.3).ba-.5)*.5+(fino.ba-.5)*.2; rug=.9;
+  vec4 grain=vec4(.5);
+  if(perto>0.||useRelief) grain=textureGrad(uRuido,p*2.3,pDx*2.3,pDy*2.3);
+  c*=1.+m*.3+g*.16+(grain.r-.5)*.34*perto;
+  if(useRelief) nt=(grain.ba-.5)*.5+(fino.ba-.5)*.2;
+  rug=.9;
 #if FAM==2
-  vec2 rc=p/vec2(9.,6.), ri=floor(rc), rf=(fract(rc)-.5)*vec2(9.,6.); float ra=mh(ri); vec2 tam=vec2(1.1+ra*8.,.8+mh(ri+3.)*1.3), rd=abs(rf-(vec2(mh(ri+1.),mh(ri+2.))-.5)*2.)-tam; float rm=max(rd.x,rd.y)+g*.12;
-  if(ra<.2){ c*=1.-.2*smoothstep(px,-px,rm); c*=1.-.28*smoothstep(.05+px,.02,abs(rm))*(1.-smoothstep(.06,.2,px)); }
-  float f=texture2D(uRuido,p*.075).g, linha=(1.-smoothstep(.0,.007+px*.06,abs(f-.5)))*smoothstep(.56,.7,texture2D(uRuido,p*.021+.4).g)*(1.-smoothstep(.03,.13,px)); c*=1.-.42*linha;
+  vec2 rc=p/vec2(9.,6.), ri=floor(rc); float ra=mh(ri);
+  if(ra<.2){
+    vec2 rf=(fract(rc)-.5)*vec2(9.,6.), tam=vec2(1.1+ra*8.,.8+mh(ri+3.)*1.3);
+    vec2 rd=abs(rf-(vec2(mh(ri+1.),mh(ri+2.))-.5)*2.)-tam;
+    float rm=max(rd.x,rd.y)+g*.12;
+    c*=1.-.2*smoothstep(px,-px,rm);
+    if(px<.2) c*=1.-.28*smoothstep(.05+px,.02,abs(rm))*(1.-smoothstep(.06,.2,px));
+  }
+  if(px<.13){
+    float f=textureGrad(uRuido,p*.075,pDx*.075,pDy*.075).g;
+    float linha=(1.-smoothstep(.0,.007+px*.06,abs(f-.5)))*
+      smoothstep(.56,.7,textureGrad(uRuido,p*.021+.4,pDx*.021,pDy*.021).g)*(1.-smoothstep(.03,.13,px));
+    c*=1.-.42*linha;
+  }
 #else
   c=mix(c,vec3(.1,.105,.11),smoothstep(.5,.72,fino.r*.6+macro.r*.45)*.55); rug=.7;
 #endif
 #elif FAM==7
-  c*=1.+m*.5+g*.45; c=mix(c,c*vec3(1.22,1.05,.62),smoothstep(.5,.75,texture2D(uRuido,p*.09).g)*.45); nt=(fino.ba-.5)*.9; rug=.95; poro=.2;
+  c*=1.+m*.5+g*.45; c=mix(c,c*vec3(1.22,1.05,.62),smoothstep(.5,.75,texture2D(uRuido,p*.09).g)*.45); rug=.95; poro=.2;
+#if NIV>=1
+  nt=(fino.ba-.5)*.9;
+#endif
 #elif FAM==4
-  float veio=texture2D(uRuido,vec2(p.x*.25,p.y*3.)).r-.5; c*=1.+veio*.5+m*.2; nt=vec2(0.,veio*.4); rug=.75;
+  float veio=texture2D(uRuido,vec2(p.x*.25,p.y*3.)).r-.5; c*=1.+veio*.5+m*.2; if(useRelief) nt=vec2(0.,veio*.4); rug=.75;
 #elif FAM==5
-  c*=1.+m*.08+g*.05; nt=(fino.ba-.5)*.05; rug=.46+g*.25+m*.2; met=.15; poro=.1;
+  c*=1.+m*.08+g*.05; if(useRelief) nt=(fino.ba-.5)*.05; rug=.46+g*.25+m*.2; met=.15; poro=.1;
 #else
   // Plaster, sidewalk, and flooring.
-  c*=1.+m*(FAM==0?.13:.24)+g*(FAM==0?.09:.17); c*=mix(vec3(1.015,1.,.975),vec3(.98,1.,1.02),macro.r); nt=(fino.ba-.5)*(FAM==0?.34:.42); rug=FAM==0?.9:.82; rug+=g*.15;
+  c*=1.+m*(FAM==0?.13:.24)+g*(FAM==0?.09:.17); c*=mix(vec3(1.015,1.,.975),vec3(.98,1.,1.02),macro.r); if(useRelief) nt=(fino.ba-.5)*(FAM==0?.34:.42); rug=FAM==0?.9:.82; rug+=g*.15;
 #if FAM==1
-  if(deitado){ vec2 l=p/1.2, i=floor(l), a=(.5-abs(fract(l)-.5))*1.2; float j=1.-smoothstep(.012,.022+px,min(a.x,a.y)), some=1.-smoothstep(.05,.2,px); c*=1.+(mh(i)-.5)*.15*(.35+.65*some); c*=1.-.36*j*some; nt*=1.-j; }
+  if(uSidewalkSeams&&deitado){ vec2 l=p/1.2, i=floor(l), a=(.5-abs(fract(l)-.5))*1.2; float j=1.-smoothstep(.012,.022+px,min(a.x,a.y)), some=1.-smoothstep(.05,.2,px); c*=1.+(mh(i)-.5)*.15*(.35+.65*some); c*=1.-.36*j*some; if(useRelief) nt*=1.-j; }
 #endif
 #if FAM==0
   c*=mix(.955,1.03,smoothstep(0.,45.,vMp.y));
   if(emPe>.7){
-    float esc=texture2D(uRuido,vec2(p.x*.42,p.y*.03)).r, sobra=quad&&vQ.w<2.7&&vQ.z<2.8&&vQ.w>.9?1.-smoothstep(.0,1.5,vQ.w-vQ.y):0.;
+    vec2 runoffScale=vec2(.42,.03);
+    float esc=textureGrad(uRuido,p*runoffScale,pDx*runoffScale,pDy*runoffScale).r, sobra=quad&&vQ.w<2.7&&vQ.z<2.8&&vQ.w>.9?1.-smoothstep(.0,1.5,vQ.w-vQ.y):0.;
     c*=1.-sobra*smoothstep(.42,.75,esc)*.24*(.45+.55*smoothstep(.42,.1,abs(abs(vQ.x-vQ.z*.5)-vQ.z*.5+.08)));       // Runoff under the sill, strongest near the corners.
     c*=1.-smoothstep(.55,.9,esc)*.055*(.5+macro.g);
     c=mix(c,vec3(.24,.20,.15),smoothstep(1.1,0.,chao+g*.9)*.2);
     if(quad&&min(vQ.z,vQ.w)<.24) c*=.84;                                // Opening trim.
-    if(quad&&vQ.w<1.15&&vQ.w>.5) c=mix(c,vec3(.72,.70,.65),smoothstep(.07,.0,vQ.w-vQ.y+g*.12)*.16*perto);
+    if(perto>0.&&quad&&vQ.w<1.15&&vQ.w>.5) c=mix(c,vec3(.72,.70,.65),smoothstep(.07,.0,vQ.w-vQ.y+g*.12)*.16*perto);
   }
 #endif
 #endif
-#if FAM==1||FAM==10||FAM==5||FAM==4
-  if(quad){ vec2 a=min(vQ.xy,vQ.zw-vQ.xy); float b=smoothstep(.035,.0,min(a.x,a.y)+g*.07)*perto*step(.1,min(vQ.z,vQ.w)); c=mix(c,FAM==5?c*.72:c*1.22,b*.5); rug+=b*.15; }
+#if FAM==1||FAM==5||FAM==4
+  if(quad&&perto>0.){ vec2 a=min(vQ.xy,vQ.zw-vQ.xy); float b=smoothstep(.035,.0,min(a.x,a.y)+g*.07)*perto*step(.1,min(vQ.z,vQ.w)); c=mix(c,FAM==5?c*.72:c*1.22,b*.5); rug+=b*.15; }
 #endif
 #if FAM!=6
   c*=mix(1.,.66+.34*smoothstep(-.05,.5,chao),clamp(emPe*2.-1.,0.,1.)*step(-.2,chao)); if(N.y<-.5) c*=.8;       // Ground contact and downward-facing surfaces.
 #endif
 #if FAM!=6&&FAM!=7&&FAM!=8&&FAM!=9
   float reliefRoughness=0.;
-  if(uSurfaceRelief<.5) nt=vec2(0.);
-  else if(uSurfaceRelief>1.5){
+  if(uSurfaceRelief>1.5){
     nt*=1.+.85*(1.-smoothstep(.055,.22,px));
     // Three's geometryRoughness sees the unperturbed normal. Measure the procedural slope before rain ripples.
     vec2 dx=dFdx(nt), dy=dFdy(nt);
@@ -314,15 +363,25 @@ const MATERIAL_FRAGMENT_BODY = `
 #endif
   if(wetness>.001){
     float mo=wetness*(deitado?1.:.7), poca=0.; vec3 Nn=N;
-#if FAM==1||FAM==2||FAM==10||FAM==11
-    if(N.y>.9){ float a=texture2D(uRuido,p*.055+.13).g*.8+macro.g*.2; poca=smoothstep(.6,.66,a+g*.05)*smoothstep(.2,.85,wetness); nt*=1.-poca; if(uChuva>.01&&px<.09) nt+=mPingo(p)*.16*uChuva*(.25+.75*poca)*(1.-smoothstep(.03,.09,px)); Nn=normalize(N+eT*nt.x+eB*nt.y); }
+#if FAM==1||FAM==2||FAM==11
+    if(N.y>.9){
+      if(wetness>.2){
+        float a=textureGrad(uRuido,p*.055+.13,pDx*.055,pDy*.055).g*.8+macro.g*.2;
+        poca=smoothstep(.6,.66,a+g*.05)*smoothstep(.2,.85,wetness);
+        nt*=1.-poca;
+      }
+      if(uChuva>.01&&px<.09) nt+=mPingo(p)*.16*uChuva*(.25+.75*poca)*(1.-smoothstep(.03,.09,px));
+      Nn=normalize(N+eT*nt.x+eB*nt.y);
+    }
 #endif
     c*=1.-mo*poro-poca*.22; rug=mix(rug,mix(rug*.5,.17,poca),mo);
+#if FAM!=6&&FAM!=9
     float f=(.03+.75*pow(1.-clamp(-dot(Nn,V),0.,1.),3.))*(poca*1.6+(poro>0.?.22:0.)*mo*(deitado?1.:.35)); vec3 r=reflect(V,Nn), rc=mCeu(r)*1.5;
 #if defined(TEM_REFLEXO)&&FAM!=7
-    if(refPlanoMolhado.y==2.&&N.y>.9){ vec4 q=refLeMolhado(vMp,reflect(V,normalize(mix(N,Nn,.4))),mix(.2,.012,poca)); rc=mix(rc,q.rgb,q.a); refPeso=q.a*poca; }
+    if(refPlanoMolhado.y==2.&&refPlanoMolhado.z>0.&&N.y>.9){ vec4 q=refLeMolhado(vMp,reflect(V,normalize(mix(N,Nn,.4))),mix(.2,.012,poca)); rc=mix(rc,q.rgb,q.a); refPeso=q.a*poca; }
 #endif
     totalEmissiveRadiance+=rc*f;
+#endif
   }
 #if FAM!=6&&FAM!=7&&FAM!=8&&FAM!=9
   rug+=reliefRoughness*(1.-wetness);
@@ -331,8 +390,6 @@ const MATERIAL_FRAGMENT_BODY = `
 #if NIV<1
 #if FAM!=6&&FAM!=7&&FAM!=8&&FAM!=9
   if(uSurfaceRelief<1.5) nt=vec2(0.);
-#else
-  nt*=0.;
 #endif
 #endif
   normal=normalize((viewMatrix*vec4(N+eT*nt.x+eB*nt.y,0.)).xyz)*(dot(normal,(viewMatrix*vec4(N,0.)).xyz)<0.?-1.:1.);
@@ -389,6 +446,21 @@ const setAttributes = (g, l) => {
     g.setAttribute(k, new T.BufferAttribute(a, n, !!normalized));
   return g;
 };
+const FACE_VERTEX_ORDER = [0, 1, 2, 5];
+function sameVertexData(array, size, a, b) {
+  for (let i = 0; i < size; i++) if (array[a * size + i] !== array[b * size + i]) return false;
+  return true;
+}
+function isMergeableQuad(positions, normals, dimensions, i) {
+  return (
+    sameVertexData(positions, 3, i, i + 3) &&
+    sameVertexData(positions, 3, i + 2, i + 4) &&
+    sameVertexData(normals, 3, i, i + 3) &&
+    sameVertexData(normals, 3, i + 2, i + 4) &&
+    sameVertexData(dimensions, 4, i, i + 3) &&
+    sameVertexData(dimensions, 4, i + 2, i + 4)
+  );
+}
 
 // Pack 256 × 256 furniture textures into a texture array. Layer 0 is white. Upload each image directly to the GPU.
 function camadas(R) {
@@ -629,44 +701,81 @@ function createMeshMerger(F, familyHooks) {
     const malhas = [];
     for (const { fam, lado, l } of por.values()) {
       let n = 0,
-        v = 0;
-      for (const [o] of l) n += o.geometry.attributes.position.count;
+        indexCount = 0,
+        v = 0,
+        x = 0;
+      for (const [o] of l) {
+        const { position, normal, aQ } = o.geometry.attributes;
+        indexCount += position.count;
+        n += position.count;
+        for (let i = 0; i + 5 < position.count;) {
+          if (isMergeableQuad(position.array, normal.array, aQ.array, i)) {
+            n -= 2;
+            i += 6;
+          } else i += 3;
+        }
+      }
       const p = new Float32Array(n * 3),
         N = new Int16Array(n * 4),
         c = new Uint16Array(n * 4),
-        q = new Float32Array(n * 4);
+        q = new Float32Array(n * 4),
+        indices = n > 65535 ? new Uint32Array(indexCount) : new Uint16Array(indexCount);
       for (const [o, m] of l) {
-        const A = o.geometry.attributes,
-          k = A.position.count,
-          a = A.normal.array,
+        const { position, normal, aQ } = o.geometry.attributes,
+          k = position.count,
+          positions = position.array,
+          normals = normal.array,
+          dimensions = aQ.array,
           r = u16(m.color.r),
           gg = u16(m.color.g),
           b = u16(m.color.b);
-        p.set(A.position.array, v * 3);
-        q.set(A.aQ.array, v * 4);
-        for (let i = 0; i < k; i++) {
-          const j = (v + i) * 4;
-          N[j] = i16(a[i * 3]);
-          N[j + 1] = i16(a[i * 3 + 1]);
-          N[j + 2] = i16(a[i * 3 + 2]);
-          c[j] = r;
-          c[j + 1] = gg;
-          c[j + 2] = b;
-          c[j + 3] = 65535;
+        // Color is constant per source mesh, so the other three attributes determine reuse.
+        for (let i = 0; i < k;) {
+          const quad = i + 5 < k && isMergeableQuad(positions, normals, dimensions, i),
+            count = quad ? 4 : Math.min(3, k - i);
+          for (let j = 0; j < count; j++) {
+            const source = i + FACE_VERTEX_ORDER[j],
+              a = source * 3,
+              e = (v + j) * 3,
+              from = source * 4,
+              to = (v + j) * 4;
+            p[e] = positions[a];
+            p[e + 1] = positions[a + 1];
+            p[e + 2] = positions[a + 2];
+            N[to] = i16(normals[a]);
+            N[to + 1] = i16(normals[a + 1]);
+            N[to + 2] = i16(normals[a + 2]);
+            c[to] = r;
+            c[to + 1] = gg;
+            c[to + 2] = b;
+            c[to + 3] = 65535;
+            q[to] = dimensions[from];
+            q[to + 1] = dimensions[from + 1];
+            q[to + 2] = dimensions[from + 2];
+            q[to + 3] = dimensions[from + 3];
+          }
+          indices[x++] = v;
+          if (count > 1) indices[x++] = v + 1;
+          if (count > 2) indices[x++] = v + 2;
+          if (quad) {
+            indices[x++] = v;
+            indices[x++] = v + 2;
+            indices[x++] = v + 3;
+          }
+          v += count;
+          i += quad ? 6 : count;
         }
-        v += k;
         originais.push(o);
         setMergedSourceHidden(o, true);
       }
-      const o = new T.Mesh(
-        setAttributes(new T.BufferGeometry(), [
-          ['position', p, 3],
-          ['normal', N, 4, 1],
-          ['color', c, 4, 1],
-          ['aQ', q, 4],
-        ]),
-        material(fam, lado),
-      );
+      const geometry = setAttributes(new T.BufferGeometry(), [
+        ['position', p, 3],
+        ['normal', N, 4, 1],
+        ['color', c, 4, 1],
+        ['aQ', q, 4],
+      ]);
+      geometry.setIndex(new T.BufferAttribute(indices, 1));
+      const o = new T.Mesh(geometry, material(fam, lado));
       o.userData = { fam, lado };
       o.name = 'fundido_' + g.name;
       o.castShadow = o.receiveShadow = true;
@@ -1130,11 +1239,20 @@ function createMeshMerger(F, familyHooks) {
   };
 }
 
+// Glass shading ignores the quality level. Windows only vary the room detail above level 1.
+function familyDetail(family, detail) {
+  if (family === WINDOW) return detail > 1 ? 2 : 1;
+  if (family === GLASS) return 1;
+  return Math.min(detail, 1);
+}
+
 export function cria(F) {
   const { S, Q } = F,
     familyByColor = new Map(),
     patchedMaterials = new Set(),
-    uRuido = { value: buildNoiseTexture() },
+    noiseAnisotropy = () => (F.movel ? 2 : 4),
+    noise = buildNoiseTexture(noiseAnisotropy()),
+    uRuido = { value: noise },
     uSurfaceRelief = { value: F.q?.relief ?? 1 },
     uStainedGlass = { value: F.q?.stainedGlass ?? 0 },
     compileFamily = [],
@@ -1164,13 +1282,15 @@ export function cria(F) {
       Object.hasOwn(m, 'onBeforeCompile')
     )
       return;
-    const f = familyByColor.get(c) ?? PLASTER;
+    const f = familyByColor.get(c) ?? PLASTER,
+      shaderFamily = f === FLOOR ? SIDEWALK : f;
     compileFamily[f] ||= (s) => {
       F.injeta(s);
-      if (!F.nivel) return;
       s.uniforms.uRuido = uRuido;
       s.uniforms.uSurfaceRelief = uSurfaceRelief;
       s.uniforms.uStainedGlass = uStainedGlass;
+      if (shaderFamily === SIDEWALK) s.uniforms.uSidewalkSeams = { value: f === SIDEWALK };
+      if (!F.nivel) return;
       s.vertexShader = s.vertexShader
         .replace(
           '#include <common>',
@@ -1181,7 +1301,7 @@ export function cria(F) {
           '#include <project_vertex>\nvQ=aQ; vMp=(modelMatrix*vec4(transformed,1.)).xyz; vMn=mat3(modelMatrix)*objectNormal;',
         );
       s.fragmentShader =
-        `#define FAM ${f}\n#define NIV ${niv()}\n` +
+        `#define FAM ${shaderFamily}\n#define NIV ${familyDetail(f, niv())}\n` +
         s.fragmentShader
           .replace('#include <common>', '#include <common>' + PARS)
           .replace(
@@ -1196,7 +1316,8 @@ export function cria(F) {
       // Clipped and neighborhood materials call the base cache key with their own material.
       if (reflectsCity && this.onBeforeRender === T.Material.prototype.onBeforeRender)
         this.onBeforeRender = markCityReceiver;
-      return 'mat' + f + 'n' + shaderLevel();
+      const detail = shaderLevel();
+      return detail < 0 ? 'mat-off' : 'mat' + shaderFamily + 'n' + familyDetail(f, detail);
     };
     if (reflectsCity && m.onBeforeRender === T.Material.prototype.onBeforeRender)
       m.onBeforeRender = markCityReceiver;
@@ -1243,17 +1364,25 @@ export function cria(F) {
           });
       funde.refez();
     },
-    nivel(n) {
+    nivel(level) {
       uSurfaceRelief.value = F.q?.relief ?? 1;
       uStainedGlass.value = F.q?.stainedGlass ?? 0;
-      const level = shaderLevel(),
-        activationChanged = level < 0 !== previousShaderLevel < 0;
-      if (level === previousShaderLevel) return;
-      previousShaderLevel = level;
-      for (const m of patchedMaterials) m.needsUpdate = true;
-      if (activationChanged) funde.nivel(n);
+      const detail = shaderLevel(),
+        activationChanged = detail < 0 !== previousShaderLevel < 0;
+      if (detail !== previousShaderLevel) {
+        previousShaderLevel = detail;
+        for (const m of patchedMaterials) m.needsUpdate = true;
+        if (activationChanged) funde.nivel(level);
+      }
+      // Disabling effects restores the source meshes before the lightweight batches take over.
+      S.liteCity?.setActive(!level);
     },
     passo(dt) {
+      const anisotropy = noiseAnisotropy();
+      if (noise.anisotropy !== anisotropy) {
+        noise.anisotropy = anisotropy;
+        noise.needsUpdate = true;
+      }
       funde.passo();
       if ((skinUpdateDelay -= dt) > 0) return;
       skinUpdateDelay = 0.5;

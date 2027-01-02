@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { decodeAtlasGeometry, decompressAtlasGeometry } from './loading/atlas-geometry.js';
+import { drawPlaceholder } from './loading/model-resource.js';
 
 // Atlas catalog dimensions are in centimeters, with +Z facing forward.
 let catalog, geometryBuffer, skyTexture;
@@ -12,12 +13,24 @@ async function readJson(url, label) {
   return response.json();
 }
 
-export async function carregar(notify = () => {}) {
+export async function carregar() {
   catalog = await readJson('./data/atlas/atlas.json', 'Atlas catalog');
-  notify('Baixando os móveis do Atlas');
-  const assets = await readJson('./data/atlas/meshes.json', 'Atlas meshes');
-  notify('Montando os móveis');
-  geometryBuffer = await decompressAtlasGeometry(assets.malhas);
+  return catalog;
+}
+
+export const atlasModels = {
+  id: 'atlas',
+  name: 'Atlas',
+  path: './data/atlas/meshes.json',
+  retry: true,
+  ready: false,
+  pending: null,
+  load: loadMeshes,
+};
+
+async function loadMeshes() {
+  const assets = await readJson(atlasModels.path, 'Atlas meshes');
+  const buffer = await decompressAtlasGeometry(assets.malhas);
   const image = new Image();
   image.src = 'data:image/jpeg;base64,' + assets.ceu;
   await image.decode();
@@ -25,7 +38,8 @@ export async function carregar(notify = () => {}) {
   skyTexture.colorSpace = T.SRGBColorSpace;
   skyTexture.flipY = false;
   skyTexture.needsUpdate = true;
-  return catalog;
+  geometryBuffer = buffer;
+  return true;
 }
 
 export const acabamentos = () => catalog.acabamentos;
@@ -71,8 +85,11 @@ function getGeometries(item) {
   return geometries.get(item.id);
 }
 
-export function criarAtlas(item, choices = {}) {
-  const group = new T.Group();
+export function criarAtlas(group, item, dimensions, choices) {
+  if (!atlasModels.ready) {
+    drawPlaceholder(group, dimensions, atlasModels);
+    return;
+  }
   getGeometries(item).forEach((geometry, index) => {
     const materialId = item.grupos[index].k,
       entry = catalog.materiais[materialId];
@@ -85,5 +102,4 @@ export function criarAtlas(item, choices = {}) {
     mesh.name = mesh.material.name;
     group.add(mesh);
   });
-  return group;
 }

@@ -1066,6 +1066,8 @@ body.jogando #qmenos {
 }
 #jnomes button {
   position: absolute;
+  top: 0;
+  left: 0;
   transform: translate(-50%, -100%);
   min-height: 28px;
   padding: 0 10px;

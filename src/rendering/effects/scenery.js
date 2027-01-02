@@ -2659,6 +2659,11 @@ export function cria(F) {
 
   /* Meshes */
   function buildMeshes() {
+    for (const { capture } of culledBatches) {
+      capture.removeFromParent();
+      capture.geometry.dispose();
+      capture.dispose();
+    }
     culledBatches.length = 0;
     for (const g of [sceneryGroup, smallPropsGroup])
       for (const m of [...g.children])
@@ -2748,6 +2753,7 @@ export function cria(F) {
     frustum = new T.Frustum(),
     PV = new T.Matrix4(),
     VC = new T.Matrix4();
+  let savedViewportHeight = null;
   function registerCulling(m, l, tam, facade) {
     // Facade pieces are occluded by the building when viewed from behind.
     m.geometry.computeBoundingSphere();
@@ -2763,6 +2769,23 @@ export function cria(F) {
         facing: facade && l.map((x) => new T.Vector3(0, 0, 1).transformDirection(x.m)),
       };
     m.computeBoundingSphere();
+    // Share the piece geometry and give captures their own compacted instance attributes.
+    const g = new T.BufferGeometry().setIndex(m.geometry.index);
+    for (const name in m.geometry.attributes) g.setAttribute(name, m.geometry.attributes[name]);
+    const capture = new T.InstancedMesh(g, m.material, l.length);
+    e.captureA = new T.InstancedBufferAttribute(new Float32Array(l.length * 4), 4);
+    e.captureC = new T.InstancedBufferAttribute(new Float32Array(l.length * 3), 3);
+    e.captureA.setUsage(T.DynamicDrawUsage);
+    e.captureC.setUsage(T.DynamicDrawUsage);
+    g.setAttribute('aInst', e.captureA);
+    g.setAttribute('aCor', e.captureC);
+    capture.instanceMatrix.setUsage(T.DynamicDrawUsage);
+    capture.boundingSphere = m.boundingSphere;
+    capture.frustumCulled = capture.visible = false;
+    addMesh(capture, m.name, false, m);
+    e.capture = capture;
+    e.captureOrder = new Int32Array(l.length).fill(-1);
+    e.savedLayers = null;
     culledBatches.push(e);
     let n = 0;
     if (m.castShadow) {
@@ -2774,6 +2797,10 @@ export function cria(F) {
         m.count = n;
       };
     }
+  }
+  function nearestClipW(e, b, orto) {
+    const { x, y, z } = b.center;
+    return Math.max(0.01, e[3] * x + e[7] * y + e[11] * z + e[15] - (orto ? 0 : b.radius));
   }
   function cullInstances(cam) {
     const W = S.mundo.matrixWorld;
@@ -2793,7 +2820,7 @@ export function cria(F) {
       for (let i = 0; i < x.l.length; i++) {
         const b = x.bounds[i],
           c = b.center,
-          w = Math.max(0.01, e[3] * c.x + e[7] * c.y + e[11] * c.z + e[15] - (orto ? 0 : b.radius));
+          w = nearestClipW(e, b, orto);
         let v = (k / w) * x.tam > 2.4 && frustum.intersectsSphere(b) ? 1 : 0;
         if (v && x.facing) {
           const f = x.facing[i],
@@ -2822,10 +2849,65 @@ export function cria(F) {
       x.m.instanceMatrix.needsUpdate = x.A.needsUpdate = x.C.needsUpdate = true;
     }
   }
+  function insideCapture(b, planeCount) {
+    for (let i = 0; i < planeCount; i++)
+      if (frustum.planes[i].distanceToPoint(b.center) < -b.radius) return false;
+    return true;
+  }
+  function beginCapture(cam, height, sidePlanesOnly) {
+    if (!sceneryGroup.visible) return;
+    savedViewportHeight = u.uCenAltura.value;
+    u.uCenAltura.value = height;
+    PV.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).multiply(S.mundo.matrixWorld);
+    frustum.setFromProjectionMatrix(PV);
+    const k = cam.projectionMatrix.elements[5] * height * 0.5 * u.uCenMin.value,
+      e = PV.elements,
+      orto = !cam.isPerspectiveCamera,
+      planeCount = sidePlanesOnly ? 4 : 6;
+    for (const x of culledBatches) {
+      if (!x.m.visible || !x.m.parent.visible) continue;
+      const { capture, captureOrder, captureA, captureC } = x;
+      let n = 0,
+        changed = false;
+      for (let i = 0; i < x.l.length; i++) {
+        const b = x.bounds[i];
+        if ((k / nearestClipW(e, b, orto)) * x.tam <= 2.4 || !insideCapture(b, planeCount))
+          continue;
+        if (captureOrder[n] !== i) {
+          const q = x.l[i];
+          captureOrder[n] = i;
+          capture.setMatrixAt(n, q.m);
+          captureA.set(q.i, n * 4);
+          q.cor.toArray(captureC.array, n * 3);
+          changed = true;
+        }
+        n++;
+      }
+      if (changed)
+        capture.instanceMatrix.needsUpdate = captureA.needsUpdate = captureC.needsUpdate = true;
+      capture.count = n;
+      // Three.js still visits the capture child when the main mesh is masked out by layers.
+      capture.layers.mask = x.savedLayers = x.m.layers.mask;
+      capture.visible = n > 0;
+      x.m.layers.mask = 0;
+    }
+  }
+  function endCapture() {
+    if (savedViewportHeight === null) return;
+    u.uCenAltura.value = savedViewportHeight;
+    savedViewportHeight = null;
+    for (const x of culledBatches) {
+      if (x.savedLayers === null) continue;
+      x.capture.visible = false;
+      x.m.layers.mask = x.savedLayers;
+      x.savedLayers = null;
+    }
+  }
   const antes = S.cena.onBeforeRender;
   S.cena.onBeforeRender = function (r, c, cam, alvo) {
     antes.call(this, r, c, cam, alvo);
-    if (F.nivel && cam === S.cam) {
+    if (cam !== S.cam) return;
+    if (F.nivel) {
       if (!F.visivel || F.visivel.ativo) cullInstances(cam);
       else for (const x of culledBatches) x.m.count = 0;
     } else for (const x of culledBatches) x.m.count = x.l.length;
@@ -2848,6 +2930,8 @@ export function cria(F) {
   }
 
   return {
+    beginCapture,
+    endCapture,
     refez() {
       const c = S.e.codigo,
         k = c + Q.predios.map((b) => S.predios.get(b.id)?.userData.topo).join();

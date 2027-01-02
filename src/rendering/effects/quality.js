@@ -1,5 +1,7 @@
+import { PARTICLES, SHADOWS } from '../feature-flags.js';
 import { advancedDefaults, advancedGroups } from './advanced-quality.js';
 
+const shadowOptions = new Set(['sombra', 'shadowDistance', 'contact', 'corners']);
 const storageKey = (standalone) => (standalone ? 'bairro-visual-v1' : 'editor-visual-v1');
 const byId = (id) => document.getElementById(id);
 
@@ -153,6 +155,7 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
       createGroup(label, ...buttons),
     );
     row.dataset.quality = key;
+    if (!SHADOWS && shadowOptions.has(key)) row.title = 'Desativado temporariamente';
     return row;
   }
 
@@ -183,7 +186,8 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
   const auto = createSwitch('fxauto', 'Resolução automática', () =>
     changeQuality({ auto: !F.q.auto }),
   );
-  auto.title = 'Baixa a resolução sozinha quando o desenho fica lento';
+  auto.title = 'Ajusta a resolução e reduz alguns efeitos quando o jogo fica lento';
+  const automaticStatus = createElement('p', { role: 'status', hidden: true });
   const showFps = createSwitch('fxmede', 'Mostrar FPS', () => {
     preferences.fps = !preferences.fps;
     metrics.clearSamples();
@@ -232,6 +236,7 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
       ['100%', 1],
     ]),
     auto,
+    automaticStatus,
     mobile,
     createOptionRow('Sombras', 'sombra', threeLevels),
     createOptionRow('Vegetação', 'vegetacao', threeLevels),
@@ -240,7 +245,7 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
       ['Simples', 1],
       ['Completo', 2],
     ]),
-    createOptionRow('Partículas e vida', 'vida', threeLevels),
+    createOptionRow(PARTICLES ? 'Partículas e vida' : 'Vida', 'vida', threeLevels),
     createOptionRow('Reflexos', 'reflexos', [
       ['Desligado', 0],
       ['Simples', 1],
@@ -306,7 +311,9 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
     for (const button of presetButtons) button.ariaPressed = String(button.value === F.predef);
     for (const [button, key, value, requirements] of options) {
       button.ariaPressed = String(F.q[key] === value);
-      if (requirements) button.disabled = requirements.some(([master, min]) => F.q[master] < min);
+      button.disabled =
+        (!SHADOWS && shadowOptions.has(key)) ||
+        (requirements?.some(([master, min]) => F.q[master] < min) ?? false);
     }
     auto.ariaChecked = String(F.q.auto);
     mobile.ariaChecked = String(F.movel);
@@ -315,6 +322,17 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
     advanced.hidden = !F.nivel;
     settings.title = F.nivel ? '' : 'Escolha outra predefinição para ajustar';
     fps.hidden = !preferences.fps;
+  }
+
+  function updateAutomaticStatus(effective) {
+    const reductions = [];
+    if (F.escala < F.q.resolucao) reductions.push('resolução reduzida');
+    if (effective.reflexos < F.q.reflexos) reductions.push('reflexos reduzidos');
+    if (effective.aa < F.q.aa) reductions.push('FXAA');
+    if (effective.gtao < F.q.gtao)
+      reductions.push(effective.gtao ? 'oclusão padrão' : 'oclusão desligada');
+    automaticStatus.hidden = !reductions.length;
+    automaticStatus.textContent = reductions.length ? `Automático: ${reductions.join(', ')}` : '';
   }
 
   function setOpen(visible, keyboard = false) {
@@ -387,5 +405,5 @@ export function mountVisualPanel(F, preferences, metrics, refreshMobileQuality) 
   );
   if (!mobileUi) document.querySelector('#quarteirao .qcam').append(open);
   byId('qarea').append(panel, fps);
-  return { updateWeather, updateQuality, setOpen };
+  return { updateWeather, updateQuality, updateAutomaticStatus, setOpen };
 }
